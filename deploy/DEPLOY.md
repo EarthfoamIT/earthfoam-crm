@@ -95,3 +95,12 @@ chmod +x /var/www/earthfoam-crm/deploy/backup-db.sh
 # Add to crontab (2:00 AM daily):
 # 0 2 * * * DB_PASSWORD='CHANGE_ME_STRONG_DB_PASSWORD' /var/www/earthfoam-crm/deploy/backup-db.sh >> /var/log/crm-backup.log 2>&1
 ```
+
+---
+
+## 8. CI/CD Auto-Deployment (GitHub Actions)
+- Pushing to `main` on `EarthfoamIT/earthfoam-crm` triggers `.github/workflows/deploy.yml`:
+  1. Typechecks and builds `backend/` and `frontend/`.
+  2. Rsyncs `backend/dist`, `frontend/dist`, and `deploy/` to `122.248.252.205:/var/www/earthfoam-crm/`.
+  3. Installs production dependencies and reloads `earthfoam-crm-api` via PM2.
+- Required GitHub Actions secrets: `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`.
