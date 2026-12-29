@@ -576,8 +576,9 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
       );
       return { status: 'ok', checked, inserted };
     } catch (err: any) {
-      this.logger.warn(`IMAP sync failed for ${account.email}: ${err.message}`);
-      throw new BadRequestException(`IMAP connection failed: ${err.message}`);
+      const detail = err?.responseText || err?.message || 'Unknown IMAP error';
+      this.logger.warn(`IMAP sync failed for ${account.email}: ${detail}`);
+      throw new BadRequestException(`IMAP connection failed: ${detail}`);
     } finally {
       await client.logout().catch(() => {});
     }

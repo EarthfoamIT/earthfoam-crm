@@ -14,6 +14,7 @@ import {
   useSensors,
 } from '@dnd-kit/core';
 import {
+  ArrowRightLeft,
   Bell,
   Calendar,
   CheckSquare,
@@ -195,6 +196,7 @@ export const OpportunitiesPage: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [editingOpp, setEditingOpp] = useState<any | null>(null);
   const [oppTab, setOppTab] = useState<'followups' | 'details'>('followups');
+  const [timelineFilter, setTimelineFilter] = useState<'ALL' | 'STAGE_CHANGE' | 'FOLLOWUPS' | 'NOTES'>('ALL');
   const [actionMode, setActionMode] = useState<'log' | 'schedule'>('log');
   const [activeDragOpp, setActiveDragOpp] = useState<any | null>(null);
   const [stageMove, setStageMove] = useState<{
@@ -875,50 +877,102 @@ export const OpportunitiesPage: React.FC = () => {
                 </div>
 
                 {/* Activity Timeline */}
-                <div className="space-y-1.5">
-                  <div className="font-extrabold uppercase tracking-wider text-muted text-[11px]">
-                    Timeline ({oppActivities.length})
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="font-extrabold uppercase tracking-wider text-muted text-[11px]">
+                      Timeline ({oppActivities.length})
+                    </div>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {[
+                        { id: 'ALL', label: 'All' },
+                        { id: 'STAGE_CHANGE', label: 'Stage Changes' },
+                        { id: 'FOLLOWUPS', label: 'Follow-ups' },
+                        { id: 'NOTES', label: 'Notes' },
+                      ].map((tf) => (
+                        <button
+                          key={tf.id}
+                          type="button"
+                          onClick={() => setTimelineFilter(tf.id as any)}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            timelineFilter === tf.id
+                              ? 'bg-brand-solid text-white'
+                              : 'bg-surface-muted text-muted hover:text-ink'
+                          }`}
+                        >
+                          {tf.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <div className="max-h-52 overflow-y-auto space-y-1.5">
-                    {oppActivities.map((a: any) => {
-                      const typeLabel =
-                        a.activity_type === 'STAGE_CHANGE'
-                          ? 'Stage'
+                    {oppActivities
+                      .filter((a: any) => {
+                        if (timelineFilter === 'STAGE_CHANGE') return a.activity_type === 'STAGE_CHANGE';
+                        if (timelineFilter === 'FOLLOWUPS')
+                          return ['CALL', 'MEETING', 'TASK'].includes(a.activity_type);
+                        if (timelineFilter === 'NOTES') return a.activity_type === 'NOTE';
+                        return true;
+                      })
+                      .map((a: any) => {
+                        const isStage = a.activity_type === 'STAGE_CHANGE';
+                        const isTaskDone = a.activity_type === 'TASK' && Boolean(a.completed_at);
+                        const isTaskOpen = a.activity_type === 'TASK' && !a.completed_at;
+                        const isCallOrMeet = a.activity_type === 'CALL' || a.activity_type === 'MEETING';
+                        const typeLabel = isStage
+                          ? 'Stage Change'
                           : a.activity_type === 'CALL'
-                            ? 'Call'
+                            ? 'Call Follow-up'
                             : a.activity_type === 'MEETING'
                               ? 'Meeting'
-                              : a.activity_type === 'TASK'
-                                ? a.completed_at
-                                  ? 'Done'
-                                  : 'Follow-up'
-                                : 'Note';
-                      const typeTone =
-                        a.activity_type === 'STAGE_CHANGE'
+                              : isTaskDone
+                                ? 'Follow-up Done'
+                                : isTaskOpen
+                                  ? 'Scheduled Follow-up'
+                                  : 'Note';
+                        const typeTone = isStage
                           ? 'brand'
-                          : a.activity_type === 'TASK' && a.completed_at
+                          : isTaskDone
                             ? 'success'
-                            : a.activity_type === 'TASK'
+                            : isTaskOpen || a.activity_type === 'CALL'
                               ? 'info'
                               : 'neutral';
-                      return (
-                        <div
-                          key={a.id}
-                          className="p-2 rounded-lg bg-surface-subtle border border-border-subtle"
-                        >
-                          <div className="flex items-center justify-between gap-2 font-bold text-ink">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <StatusChip label={typeLabel} tone={typeTone} />
-                              <span className="truncate">{a.subject || a.activity_type}</span>
+                        const borderClass = isStage
+                          ? 'border-l-4 border-l-brand-solid bg-brand-bg/20'
+                          : isTaskDone
+                            ? 'border-l-4 border-l-[#15803D] bg-[#F0FDF4]/50'
+                            : isTaskOpen || isCallOrMeet
+                              ? 'border-l-4 border-l-[#0284C7] bg-[#F0F9FF]/50'
+                              : 'border-l-4 border-l-border bg-surface-subtle';
+                        const IconComp = isStage
+                          ? ArrowRightLeft
+                          : a.activity_type === 'CALL'
+                            ? Phone
+                            : a.activity_type === 'MEETING'
+                              ? Users
+                              : isTaskDone
+                                ? CheckSquare
+                                : isTaskOpen
+                                  ? Bell
+                                  : MessageSquareText;
+                        return (
+                          <div
+                            key={a.id}
+                            className={`p-2 rounded-lg border border-border-subtle ${borderClass}`}
+                          >
+                            <div className="flex items-center justify-between gap-2 font-bold text-ink">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <IconComp className="w-3.5 h-3.5 shrink-0 text-muted" />
+                                <StatusChip label={typeLabel} tone={typeTone} />
+                                <span className="truncate">{a.subject || a.activity_type}</span>
+                              </div>
+                              <span className="text-[10px] font-normal text-muted shrink-0">
+                                {a.created_by_name} · {formatDateTime(a.created_at)}
+                              </span>
                             </div>
-                            <span className="text-[10px] font-normal text-muted shrink-0">
-                              {a.created_by_name} · {formatDateTime(a.created_at)}
-                            </span>
+                            {a.body ? <p className="text-muted mt-1">{a.body}</p> : null}
                           </div>
-                          {a.body ? <p className="text-muted mt-1">{a.body}</p> : null}
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
                   </div>
                 </div>
               </div>

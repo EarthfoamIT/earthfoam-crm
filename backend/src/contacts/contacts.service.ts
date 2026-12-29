@@ -93,8 +93,8 @@ export class ContactsService {
     const email = body?.email ? String(body.email).trim().toLowerCase() : null;
     const phone = body?.phone ? String(body.phone).trim() : null;
 
-    if (!companyId && !email && !phone) {
-      throw new BadRequestException('Standalone exhibition leads require an email or phone number.');
+    if (!email && !phone) {
+      throw new BadRequestException('Either an email address or a phone number is required.');
     }
 
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {

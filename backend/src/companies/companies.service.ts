@@ -1,4 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import crypto from 'crypto';
 import ExcelJS from 'exceljs';
 import { DbService } from '../db/db.service';
 import { ErpBridgeService } from '../erp-bridge/erp-bridge.service';
@@ -10,11 +12,34 @@ import {
   splitCsv,
 } from '../common/visibility.util';
 
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = tmp;
+    }
+  }
+  return dp[n];
+}
+
+function hmacSha256(key: Buffer | string, data: string): Buffer {
+  return crypto.createHmac('sha256', key).update(data).digest();
+}
+
 @Injectable()
 export class CompaniesService {
   constructor(
     private readonly db: DbService,
     private readonly erpBridge: ErpBridgeService,
+    private readonly config: ConfigService,
   ) {}
 
   async list(user: CrmAuthUser, query: Record<string, string>) {
@@ -332,20 +357,36 @@ export class CompaniesService {
         );
       }
 
-      // Optional primary contact on creation
-      if (body?.primary_contact?.full_name) {
-        const pc = body.primary_contact;
+      // Contact Persons on creation (supports multiple contacts + legacy primary_contact)
+      const incomingContacts: any[] = Array.isArray(body?.contacts)
+        ? body.contacts
+        : body?.primary_contact?.full_name
+          ? [{ ...body.primary_contact, role_tag: 'PRIMARY' }]
+          : [];
+
+      for (let i = 0; i < incomingContacts.length; i++) {
+        const pc = incomingContacts[i];
+        const fullName = String(pc?.full_name || '').trim();
+        if (!fullName) continue;
+        const em = pc?.email ? String(pc.email).trim().toLowerCase() : null;
+        const ph = pc?.phone ? String(pc.phone).trim() : null;
+        if (!em && !ph) {
+          throw new BadRequestException(
+            `Contact "${fullName}" requires either an email address or a phone number.`,
+          );
+        }
         await conn.execute(
           `INSERT INTO crm_contacts
             (company_id, erp_company_id, full_name, title, role_tag, email, phone, country, region, owner_id, team_id, visibility)
-           VALUES (?, ?, ?, ?, 'PRIMARY', ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             companyId,
             erpCompanyId,
-            String(pc.full_name).trim(),
-            pc.title || null,
-            pc.email ? String(pc.email).trim().toLowerCase() : null,
-            pc.phone || null,
+            fullName,
+            pc?.title || null,
+            pc?.role_tag || (i === 0 ? 'PRIMARY' : 'OTHER'),
+            em,
+            ph,
             country,
             region,
             salesPersonId,
@@ -620,6 +661,148 @@ export class CompaniesService {
     }
 
     return { divisions, syncedNew, updatedExisting, contactsAdded };
+  }
+
+  async checkDuplicate(user: CrmAuthUser, rawName: string, divisionInput?: number) {
+    const name = String(rawName || '').trim();
+    const normInput = normalizeCompanyName(name);
+    if (!normInput || normInput.length < 3) return [];
+
+    const erpCompanyId =
+      user.role === 'SUPER_ADMIN'
+        ? Number(divisionInput || 3)
+        : (user.erp_company_id ?? 3);
+
+    const rows = await this.db.query<any[]>(
+      `SELECT id, name, normalized_name, country, customer_type, erp_customer_code
+       FROM crm_companies
+       WHERE deleted_at IS NULL AND erp_company_id = ?`,
+      [erpCompanyId],
+    );
+
+    const matches: any[] = [];
+    for (const r of rows) {
+      const targetNorm = String(r.normalized_name || normalizeCompanyName(r.name));
+      if (!targetNorm) continue;
+      const maxLen = Math.max(normInput.length, targetNorm.length);
+      const dist = levenshtein(normInput, targetNorm);
+      const similarity = Math.round((1 - dist / maxLen) * 100);
+      if (similarity >= 90) {
+        matches.push({
+          id: Number(r.id),
+          name: r.name,
+          country: r.country,
+          customer_type: r.customer_type,
+          erp_customer_code: r.erp_customer_code,
+          similarity,
+        });
+      }
+    }
+
+    return matches.sort((a, b) => b.similarity - a.similarity).slice(0, 5);
+  }
+
+  async getImportTemplate(): Promise<Buffer> {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Sheet1');
+    ws.addRow([
+      'No', 'ERP Customer ID', 'Company Name', 'Address', 'City', 'Country',
+      'Contact Person 1 Name', 'Contact Person 1 Title', 'Contact Person 1 Email', 'Contact Person 1 Phone',
+      'Contact Person 2 Name', 'Contact Person 2 Title', 'Contact Person 2 Email', 'Contact Person 2 Phone',
+      'Contact Person 3 Name', 'Contact Person 3 Title', 'Contact Person 3 Email', 'Contact Person 3 Phone',
+      'Website', 'Customer Type', 'Sales Person', 'Account Holder',
+    ]);
+    ws.addRow([
+      '#', 'Optional', 'Required', 'Street', 'City', 'Country',
+      'Name', 'Title', 'Email', 'Phone',
+      'Name', 'Title', 'Email', 'Phone',
+      'Name', 'Title', 'Email', 'Phone',
+      'Domain / URL', 'Potential / Sample / Current', 'Rep Name', 'Holder Name',
+    ]);
+    ws.addRow([
+      1, '', 'Example Foam Beds Ltd', '123 Maple Street', 'Toronto', 'Canada',
+      'John Doe', 'Purchasing Manager', 'john@examplefoambeds.com', '+1 416 555 0101',
+      'Jane Smith', 'Accounts', 'accounts@examplefoambeds.com', '+1 416 555 0102',
+      '', '', '', '',
+      'https://examplefoambeds.com', 'Potential', '', '',
+    ]);
+    ws.getRow(1).font = { bold: true };
+    ws.getRow(2).font = { italic: true };
+    ws.columns.forEach((col) => { col.width = 22; });
+    const buf = await wb.xlsx.writeBuffer();
+    return Buffer.from(buf);
+  }
+
+  async getAttachmentPresignedUrl(user: CrmAuthUser, attId: number) {
+    const rows = await this.db.query<any[]>(
+      `SELECT a.*, e.company_id
+       FROM crm_email_attachments a
+       INNER JOIN crm_emails e ON e.id = a.email_id
+       WHERE a.id = ? LIMIT 1`,
+      [attId],
+    );
+    const att = rows?.[0];
+    if (!att) throw new NotFoundException('Attachment not found.');
+    if (att.company_id) {
+      await this.getOne(user, Number(att.company_id));
+    }
+    if (!att.s3_key) {
+      throw new BadRequestException('This attachment is metadata-only and has no stored file.');
+    }
+
+    const bucket = this.config.get<string>('AWS_S3_BUCKET', '');
+    const region = this.config.get<string>('AWS_REGION', 'ap-southeast-1');
+    const accessKey = this.config.get<string>('AWS_ACCESS_KEY_ID', '');
+    const secretKey = this.config.get<string>('AWS_SECRET_ACCESS_KEY', '');
+    if (!bucket || !accessKey || !secretKey) {
+      throw new BadRequestException('Attachment storage (S3) is not configured.');
+    }
+
+    const now = new Date();
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+    const dateStamp = amzDate.slice(0, 8);
+    const host = `${bucket}.s3.${region}.amazonaws.com`;
+    const encodedKey = String(att.s3_key)
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    const canonicalUri = `/${encodedKey}`;
+    const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
+
+    const qp = new URLSearchParams({
+      'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+      'X-Amz-Credential': `${accessKey}/${credentialScope}`,
+      'X-Amz-Date': amzDate,
+      'X-Amz-Expires': '300',
+      'X-Amz-SignedHeaders': 'host',
+      'response-content-disposition': `inline; filename="${String(att.filename || 'attachment').replace(/"/g, '')}"`,
+    });
+    qp.sort();
+    const canonicalQuery = qp.toString();
+    const canonicalRequest = [
+      'GET',
+      canonicalUri,
+      canonicalQuery,
+      `host:${host}\n`,
+      'host',
+      'UNSIGNED-PAYLOAD',
+    ].join('\n');
+
+    const stringToSign = [
+      'AWS4-HMAC-SHA256',
+      amzDate,
+      credentialScope,
+      crypto.createHash('sha256').update(canonicalRequest).digest('hex'),
+    ].join('\n');
+
+    const kDate = hmacSha256(`AWS4${secretKey}`, dateStamp);
+    const kRegion = hmacSha256(kDate, region);
+    const kService = hmacSha256(kRegion, 's3');
+    const kSigning = hmacSha256(kService, 'aws4_request');
+    const signature = crypto.createHmac('sha256', kSigning).update(stringToSign).digest('hex');
+
+    const url = `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+    return { url, filename: att.filename, mime_type: att.mime_type };
   }
 
   async togglePinEmail(user: CrmAuthUser, emailId: number) {

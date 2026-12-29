@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { BookmarkPlus, Download, Mail, Send, Trash2 } from 'lucide-react';
+import { BookmarkPlus, Download, Edit3, Mail, Paperclip, Send, Trash2, X } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Button, Card, Modal, MultiSearchSelect, RichTextEditor, StatusChip } from '@/components/ui';
@@ -32,6 +32,10 @@ export const CampaignsPage: React.FC = () => {
   const [tplCategory, setTplCategory] = useState('Product Launch');
   const [sending, setSending] = useState(false);
   const [sendMsg, setSendMsg] = useState('');
+  const [attachments, setAttachments] = useState<File[]>([]);
+  const [sigOpen, setSigOpen] = useState(false);
+  const [sigHtml, setSigHtml] = useState(user?.signature_html || '');
+  const [sigSaving, setSigSaving] = useState(false);
 
   const { data: countries = [] } = useQuery({
     queryKey: ['countries'],
@@ -312,12 +316,61 @@ export const CampaignsPage: React.FC = () => {
                 ]}
               />
             </div>
+            <div>
+              <label className="font-bold text-ink block mb-1">Attachments (PDF, Catalogs, Price Lists)</label>
+              <div className="flex items-center gap-2 flex-wrap">
+                <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-border bg-white text-xs font-semibold text-ink hover:bg-surface-muted cursor-pointer">
+                  <Paperclip className="w-3.5 h-3.5" />
+                  Attach Files
+                  <input
+                    type="file"
+                    multiple
+                    accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"
+                    className="hidden"
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || []);
+                      if (files.length > 0) setAttachments((prev) => [...prev, ...files]);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                {attachments.map((f, idx) => (
+                  <span
+                    key={`${f.name}-${idx}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface-muted border border-border-subtle text-[11px] font-semibold text-ink"
+                  >
+                    <Paperclip className="w-3 h-3 text-muted" />
+                    {f.name} ({Math.max(1, Math.round(f.size / 1024))} KB)
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                      className="text-muted hover:text-[#B42318]"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
             <div className="p-2.5 rounded-lg bg-surface-subtle border border-border-subtle">
-              <div className="font-bold text-muted mb-1">Auto-appended Signature:</div>
+              <div className="flex items-center justify-between mb-1">
+                <div className="font-bold text-muted">Auto-appended Signature:</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSigHtml(user?.signature_html || `<strong>${user?.full_name || ''}</strong>`);
+                    setSigOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-text hover:underline"
+                >
+                  <Edit3 className="w-3 h-3" />
+                  Edit Signature
+                </button>
+              </div>
               <div
                 className="text-xs text-ink"
                 dangerouslySetInnerHTML={{
-                  __html: user?.signature_html || `<strong>${user?.full_name}</strong>`,
+                  __html: sigHtml || user?.signature_html || `<strong>${user?.full_name}</strong>`,
                 }}
               />
             </div>
@@ -430,6 +483,43 @@ export const CampaignsPage: React.FC = () => {
               onChange={(e) => setTplCategory(e.target.value)}
               className="w-full h-8 rounded-lg border border-border px-2.5"
             />
+          </div>
+        </div>
+      </Modal>
+      {/* Edit Signature Inline Modal */}
+      <Modal
+        open={sigOpen}
+        onClose={() => setSigOpen(false)}
+        title="Edit My Email Signature"
+        maxWidth="md"
+        footer={
+          <>
+            <Button variant="outlined" onClick={() => setSigOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              loading={sigSaving}
+              onClick={async () => {
+                setSigSaving(true);
+                try {
+                  await api.put('/auth/me/signature', { signature_html: sigHtml });
+                  setSigOpen(false);
+                } finally {
+                  setSigSaving(false);
+                }
+              }}
+            >
+              Save Signature
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <RichTextEditor value={sigHtml} onChange={setSigHtml} minHeight={140} />
+          <div className="p-2.5 rounded-lg bg-surface-subtle border border-border-subtle">
+            <div className="font-bold text-muted mb-1">Preview:</div>
+            <div dangerouslySetInnerHTML={{ __html: sigHtml || '<em>No signature</em>' }} />
           </div>
         </div>
       </Modal>

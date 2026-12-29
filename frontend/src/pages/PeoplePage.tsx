@@ -170,6 +170,10 @@ export const PeoplePage: React.FC = () => {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (!form.email.trim() && !form.phone.trim()) {
+      setError('Either an email address or a phone number is required.');
+      return;
+    }
     setSaving(true);
     try {
       await api.post('/contacts', {

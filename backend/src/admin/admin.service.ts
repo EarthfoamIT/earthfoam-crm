@@ -5,6 +5,7 @@ import {
   CrmAuthUser,
   buildCompanyVisibilityWhere,
   buildOpportunityVisibilityWhere,
+  splitCsv,
 } from '../common/visibility.util';
 
 @Injectable()
@@ -203,6 +204,122 @@ export class AdminService {
       }
     }
     return { ok: true, id };
+  }
+
+  async getUserAccessibleCompanies(targetUserId: number) {
+    const rows = await this.db.query<any[]>(
+      `SELECT id, email, full_name, role, erp_company_id, erp_user_id, managed_regions, managed_countries
+       FROM crm_users WHERE id = ? LIMIT 1`,
+      [targetUserId],
+    );
+    const u = rows?.[0];
+    if (!u) throw new BadRequestException('User not found.');
+
+    const teamRows = await this.db.query<any[]>(
+      `SELECT t.id, t.name FROM crm_team_members tm
+       INNER JOIN crm_teams t ON t.id = tm.team_id AND t.is_active = 1
+       WHERE tm.user_id = ?`,
+      [targetUserId],
+    );
+    const teamIds = teamRows.map((t) => Number(t.id));
+    const teamNameMap = new Map(teamRows.map((t) => [Number(t.id), String(t.name)]));
+    const managedRegions = splitCsv(u.managed_regions);
+    const managedCountries = splitCsv(u.managed_countries);
+
+    const authUser: CrmAuthUser = {
+      id: Number(u.id),
+      email: u.email,
+      full_name: u.full_name,
+      role: u.role,
+      erp_company_id: u.erp_company_id !== null ? Number(u.erp_company_id) : null,
+      erp_user_id: u.erp_user_id !== null ? Number(u.erp_user_id) : null,
+      managed_regions: u.managed_regions,
+      managed_countries: u.managed_countries,
+      teamIds,
+    };
+
+    const vis = buildCompanyVisibilityWhere(authUser, 'c', null);
+    const companies = await this.db.query<any[]>(
+      `SELECT c.id, c.name, c.country, c.region, c.customer_type, c.erp_company_id,
+              c.visibility, c.created_by, c.sales_person_id, c.account_holder_id, c.team_id,
+              t.name AS team_name
+       FROM crm_companies c
+       LEFT JOIN crm_teams t ON t.id = c.team_id
+       WHERE ${vis.sql}
+       ORDER BY c.name ASC
+       LIMIT 2000`,
+      vis.params,
+    );
+
+    const accessRows =
+      companies.length > 0
+        ? await this.db.query<any[]>(
+            `SELECT company_id, team_id, user_id FROM crm_company_access
+             WHERE company_id IN (${companies.map(() => '?').join(',')})`,
+            companies.map((c) => Number(c.id)),
+          )
+        : [];
+
+    const accessMap = new Map<number, any[]>();
+    for (const a of accessRows) {
+      const cid = Number(a.company_id);
+      if (!accessMap.has(cid)) accessMap.set(cid, []);
+      accessMap.get(cid)!.push(a);
+    }
+
+    const enriched = companies.map((c) => {
+      const reasons: string[] = [];
+      if (authUser.role === 'SUPER_ADMIN') reasons.push('Super Admin');
+      else if (authUser.role === 'DIVISION_ADMIN') {
+        reasons.push(
+          authUser.erp_company_id === 7 ? 'Division Admin (Retail)' : 'Division Admin (Export)',
+        );
+      } else {
+        if (c.visibility === 'ALL') reasons.push('Everyone');
+        if (Number(c.sales_person_id) === authUser.id) reasons.push('Sales Person');
+        if (Number(c.account_holder_id) === authUser.id) reasons.push('Account Holder');
+        if (Number(c.created_by) === authUser.id) reasons.push('Creator');
+        if (c.team_id && teamIds.includes(Number(c.team_id))) {
+          reasons.push(`Team: ${c.team_name || teamNameMap.get(Number(c.team_id)) || c.team_id}`);
+        }
+        for (const a of accessMap.get(Number(c.id)) || []) {
+          if (Number(a.user_id) === authUser.id) reasons.push('Individual Share');
+          if (a.team_id && teamIds.includes(Number(a.team_id))) {
+            reasons.push(`Shared Team: ${teamNameMap.get(Number(a.team_id)) || a.team_id}`);
+          }
+        }
+        if (c.region && managedRegions.includes(c.region)) {
+          reasons.push(`Managed Region (${c.region})`);
+        }
+        if (c.country && managedCountries.includes(c.country)) {
+          reasons.push(`Managed Country (${c.country})`);
+        }
+      }
+      return {
+        id: Number(c.id),
+        name: c.name,
+        country: c.country,
+        region: c.region,
+        customer_type: c.customer_type,
+        erp_company_id: Number(c.erp_company_id),
+        access_reasons: Array.from(new Set(reasons)),
+      };
+    });
+
+    return {
+      user: {
+        id: Number(u.id),
+        full_name: u.full_name,
+        email: u.email,
+        role: u.role,
+        erp_company_id: authUser.erp_company_id,
+        teams: teamRows,
+        managed_regions: managedRegions,
+        managed_countries: managedCountries,
+      },
+      total_accessible: enriched.length,
+      companies: enriched,
+    };
   }
 
   async globalSearch(user: CrmAuthUser, rawQuery: string) {

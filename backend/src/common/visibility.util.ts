@@ -119,17 +119,15 @@ export function buildCompanyVisibilityWhere(
     params.push(...user.teamIds);
   }
 
-  if (user.role === 'MANAGER') {
-    const regions = splitCsv(user.managed_regions);
-    const countries = splitCsv(user.managed_countries);
-    if (regions.length > 0) {
-      orParts.push(`${alias}.region IN (${regions.map(() => '?').join(',')})`);
-      params.push(...regions);
-    }
-    if (countries.length > 0) {
-      orParts.push(`${alias}.country IN (${countries.map(() => '?').join(',')})`);
-      params.push(...countries);
-    }
+  const regions = splitCsv(user.managed_regions);
+  const countries = splitCsv(user.managed_countries);
+  if (regions.length > 0) {
+    orParts.push(`${alias}.region IN (${regions.map(() => '?').join(',')})`);
+    params.push(...regions);
+  }
+  if (countries.length > 0) {
+    orParts.push(`${alias}.country IN (${countries.map(() => '?').join(',')})`);
+    params.push(...countries);
   }
 
   clauses.push(`(${orParts.join(' OR ')})`);
@@ -181,17 +179,15 @@ export function buildOpportunityVisibilityWhere(
     params.push(...user.teamIds);
   }
 
-  if (user.role === 'MANAGER') {
-    const regions = splitCsv(user.managed_regions);
-    const countries = splitCsv(user.managed_countries);
-    if (regions.length > 0) {
-      orParts.push(`${compAlias}.region IN (${regions.map(() => '?').join(',')})`);
-      params.push(...regions);
-    }
-    if (countries.length > 0) {
-      orParts.push(`${compAlias}.country IN (${countries.map(() => '?').join(',')})`);
-      params.push(...countries);
-    }
+  const regions = splitCsv(user.managed_regions);
+  const countries = splitCsv(user.managed_countries);
+  if (regions.length > 0) {
+    orParts.push(`${compAlias}.region IN (${regions.map(() => '?').join(',')})`);
+    params.push(...regions);
+  }
+  if (countries.length > 0) {
+    orParts.push(`${compAlias}.country IN (${countries.map(() => '?').join(',')})`);
+    params.push(...countries);
   }
 
   clauses.push(`(${orParts.join(' OR ')})`);

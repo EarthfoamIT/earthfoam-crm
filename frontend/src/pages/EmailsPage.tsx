@@ -360,13 +360,32 @@ export const EmailsPage: React.FC = () => {
                     {m.attachments?.length > 0 ? (
                       <div className="flex flex-wrap gap-1.5 pt-2.5 mt-2.5 border-t border-border-subtle">
                         {m.attachments.map((att: any) => (
-                          <span
+                          <button
                             key={att.id}
-                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-muted border border-border-subtle text-[11px] font-semibold text-ink"
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await api.get(
+                                  `/companies/emails/attachments/${att.id}/url`,
+                                );
+                                if (res.data?.url) window.open(res.data.url, '_blank');
+                              } catch (err: any) {
+                                window.alert(
+                                  err?.response?.data?.message ||
+                                    'Attachment file is not stored in S3.',
+                                );
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${
+                              att.s3_key
+                                ? 'bg-brand-bg/60 border-brand/40 text-brand-text hover:bg-brand-bg cursor-pointer'
+                                : 'bg-surface-muted border-border-subtle text-muted cursor-default'
+                            }`}
+                            title={att.s3_key ? 'Open attachment' : 'Metadata only'}
                           >
-                            <Paperclip className="w-3 h-3 text-muted" />
+                            <Paperclip className="w-3 h-3" />
                             {att.filename}
-                          </span>
+                          </button>
                         ))}
                       </div>
                     ) : null}

@@ -82,6 +82,12 @@ export class AdminController {
     return this.admin.updateUser(Number(id), body);
   }
 
+  @Roles('SUPER_ADMIN', 'DIVISION_ADMIN', 'MANAGER')
+  @Get('users/:id/accessible-companies')
+  getUserAccessibleCompanies(@Param('id') id: string) {
+    return this.admin.getUserAccessibleCompanies(Number(id));
+  }
+
   @Get('search')
   globalSearch(@CurrentUser() user: CrmAuthUser, @Query('q') q: string) {
     return this.admin.globalSearch(user, q);

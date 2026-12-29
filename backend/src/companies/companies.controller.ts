@@ -8,10 +8,12 @@ import {
   Patch,
   Post,
   Query,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { CurrentUser, JwtAuthGuard, Roles, RolesGuard } from '../auth/auth.guard';
 import { CrmAuthUser } from '../common/visibility.util';
@@ -56,9 +58,33 @@ export class CompaniesController {
     return this.companies.mergeCompanies(user, Number(body?.sourceId), Number(body?.targetId));
   }
 
+  @Get('check-duplicate')
+  checkDuplicate(
+    @CurrentUser() user: CrmAuthUser,
+    @Query('name') name: string,
+    @Query('division') division?: string,
+  ) {
+    return this.companies.checkDuplicate(user, name, division ? Number(division) : undefined);
+  }
+
+  @Get('import-template')
+  async downloadTemplate(@Res() res: Response) {
+    const buffer = await this.companies.getImportTemplate();
+    res.set({
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': 'attachment; filename="Earthfoam_CRM_Import_Template.xlsx"',
+    });
+    res.send(buffer);
+  }
+
   @Get('emails')
   listEmails(@CurrentUser() user: CrmAuthUser, @Query() query: Record<string, string>) {
     return this.companies.listEmails(user, query);
+  }
+
+  @Get('emails/attachments/:attId/url')
+  getAttachmentUrl(@CurrentUser() user: CrmAuthUser, @Param('attId') attId: string) {
+    return this.companies.getAttachmentPresignedUrl(user, Number(attId));
   }
 
   @Get(':id')

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { ColumnDef } from '@tanstack/react-table';
-import { Edit3, Mail, Plus, RefreshCw, Trash2, Unplug, UserPlus, Users } from 'lucide-react';
+import { Copy, Edit3, Eye, Mail, Plus, RefreshCw, Trash2, Unplug, UserPlus, Users } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import {
@@ -30,6 +30,10 @@ export const SettingsPage: React.FC = () => {
   const [erpSyncMsg, setErpSyncMsg] = useState('');
 
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteSummary, setInviteSummary] = useState<string | null>(null);
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const [accessUserId, setAccessUserId] = useState<number | null>(null);
+  const [accessSearch, setAccessSearch] = useState('');
   const [editUser, setEditUser] = useState<any | null>(null);
   const [teamModal, setTeamModal] = useState<any | null>(null);
   const [membersTeam, setMembersTeam] = useState<any | null>(null);
@@ -80,10 +84,28 @@ export const SettingsPage: React.FC = () => {
     erp_company_id: '3',
     auth_provider: 'GOOGLE',
     password: '',
-    managed_regions: '',
-    managed_countries: '',
+    managed_regions: [] as string[],
+    managed_countries: [] as string[],
     team_ids: [] as string[],
   });
+
+  const { data: countries = [] } = useQuery({
+    queryKey: ['countries'],
+    queryFn: async () => (await api.get('/countries')).data,
+  });
+
+  const regionOptions = useMemo(
+    () =>
+      (Array.from(new Set(countries.map((c: any) => c.region).filter(Boolean))) as string[]).map(
+        (r) => ({ value: r, label: r }),
+      ),
+    [countries],
+  );
+
+  const countryOptions = useMemo(
+    () => countries.map((c: any) => ({ value: c.country, label: c.country, sublabel: c.region })),
+    [countries],
+  );
 
   const { data: users = [], isLoading: usersLoading } = useQuery({
     queryKey: ['crm-users'],
@@ -164,9 +186,34 @@ export const SettingsPage: React.FC = () => {
         header: 'Managed Countries',
         cell: ({ getValue }) => getValue() || '—',
       },
+      {
+        id: 'actions',
+        header: 'Access',
+        enableColumnFilter: false,
+        cell: ({ row }) => (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setAccessSearch('');
+              setAccessUserId(Number(row.original.id));
+            }}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-brand-bg text-brand-text text-[11px] font-semibold hover:opacity-90"
+          >
+            <Eye className="w-3 h-3" />
+            View Access
+          </button>
+        ),
+      },
     ],
     [],
   );
+
+  const { data: accessibleData, isLoading: accessLoading } = useQuery({
+    queryKey: ['user-accessible', accessUserId],
+    enabled: Boolean(accessUserId),
+    queryFn: async () => (await api.get(`/users/${accessUserId}/accessible-companies`)).data,
+  });
 
   const { data: teamMembers = [] } = useQuery({
     queryKey: ['team-members', membersTeam?.id],
@@ -191,13 +238,23 @@ export const SettingsPage: React.FC = () => {
     try {
       await api.post('/users', {
         ...inviteForm,
+        managed_regions: inviteForm.managed_regions.join(','),
+        managed_countries: inviteForm.managed_countries.join(','),
         team_ids: inviteForm.team_ids.map(Number),
         erp_company_id:
           inviteForm.role === 'SUPER_ADMIN' && inviteForm.erp_company_id === ''
             ? null
             : Number(inviteForm.erp_company_id),
       });
-      setInviteOpen(false);
+      const loginUrl = window.location.origin + '/login';
+      const howToLogin =
+        inviteForm.auth_provider === 'GOOGLE'
+          ? 'Click "Sign in with Google" using your email address.'
+          : `Sign in with Email: ${inviteForm.email} and Password: ${inviteForm.password || '(set by admin)'}`;
+      setInviteSummary(
+        `Hi ${inviteForm.full_name},\n\nYou have been invited to Earthfoam CRM (${loginUrl}).\n${howToLogin}`,
+      );
+      setInviteCopied(false);
       qc.invalidateQueries({ queryKey: ['crm-users'] });
     } finally {
       setSaving(false);
@@ -216,8 +273,12 @@ export const SettingsPage: React.FC = () => {
           editUser.role === 'SUPER_ADMIN' && editUser.erp_company_id === ''
             ? null
             : Number(editUser.erp_company_id),
-        managed_regions: editUser.managed_regions,
-        managed_countries: editUser.managed_countries,
+        managed_regions: Array.isArray(editUser.managed_regions_arr)
+          ? editUser.managed_regions_arr.join(',')
+          : editUser.managed_regions,
+        managed_countries: Array.isArray(editUser.managed_countries_arr)
+          ? editUser.managed_countries_arr.join(',')
+          : editUser.managed_countries,
         is_active: editUser.is_active,
         team_ids: (editUser.team_ids_arr || []).map(Number),
       });
@@ -270,7 +331,14 @@ export const SettingsPage: React.FC = () => {
               <Plus className="w-3.5 h-3.5" />
               New Team
             </Button>
-            <Button variant="primary" size="sm" onClick={() => setInviteOpen(true)}>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setInviteSummary(null);
+                setInviteOpen(true);
+              }}
+            >
               <UserPlus className="w-3.5 h-3.5" />
               Invite User
             </Button>
@@ -373,6 +441,12 @@ export const SettingsPage: React.FC = () => {
                       ...u,
                       erp_company_id: u.erp_company_id === null ? '' : String(u.erp_company_id),
                       team_ids_arr: u.team_ids ? String(u.team_ids).split(',').filter(Boolean) : [],
+                      managed_regions_arr: u.managed_regions
+                        ? String(u.managed_regions).split(',').map((s: string) => s.trim()).filter(Boolean)
+                        : [],
+                      managed_countries_arr: u.managed_countries
+                        ? String(u.managed_countries).split(',').map((s: string) => s.trim()).filter(Boolean)
+                        : [],
                     })
                 : undefined
             }
@@ -906,13 +980,24 @@ export const SettingsPage: React.FC = () => {
               </div>
               <div className="sm:col-span-2">
                 <label className="font-bold text-ink block mb-1">
-                  Managed Countries (comma-separated)
+                  Managed Regions (multi-select)
                 </label>
-                <input
-                  value={editUser.managed_countries || ''}
-                  onChange={(e) => setEditUser({ ...editUser, managed_countries: e.target.value })}
-                  placeholder="e.g. United States, Canada"
-                  className="w-full h-8 rounded-lg border border-border px-2.5"
+                <MultiSearchSelect
+                  values={editUser.managed_regions_arr || []}
+                  onChange={(vals) => setEditUser({ ...editUser, managed_regions_arr: vals })}
+                  options={regionOptions}
+                  placeholder="Select managed regions..."
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="font-bold text-ink block mb-1">
+                  Managed Countries (multi-select)
+                </label>
+                <MultiSearchSelect
+                  values={editUser.managed_countries_arr || []}
+                  onChange={(vals) => setEditUser({ ...editUser, managed_countries_arr: vals })}
+                  options={countryOptions}
+                  placeholder="Select managed countries..."
                 />
               </div>
             </div>
@@ -920,22 +1005,139 @@ export const SettingsPage: React.FC = () => {
         ) : null}
       </Modal>
 
+      {/* Accessible Customers Modal */}
+      <Modal
+        open={Boolean(accessUserId)}
+        onClose={() => setAccessUserId(null)}
+        title={`Accessible Customers — ${accessibleData?.user?.full_name || 'Loading...'}`}
+        subtitle={
+          accessibleData?.user
+            ? `${accessibleData.user.role} · ${accessibleData.total_accessible} accessible account(s)`
+            : undefined
+        }
+        maxWidth="lg"
+        footer={
+          <Button variant="outlined" onClick={() => setAccessUserId(null)}>
+            Close
+          </Button>
+        }
+      >
+        {accessLoading ? (
+          <div className="py-8 text-center text-xs text-muted">Calculating access...</div>
+        ) : accessibleData ? (
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-2.5 rounded-xl bg-surface-subtle border border-border-subtle">
+              <div>
+                <div className="font-bold text-muted uppercase text-[10px]">Teams</div>
+                <div className="font-semibold text-ink mt-0.5">
+                  {accessibleData.user.teams?.map((t: any) => t.name).join(', ') || 'None'}
+                </div>
+              </div>
+              <div>
+                <div className="font-bold text-muted uppercase text-[10px]">Managed Regions</div>
+                <div className="font-semibold text-ink mt-0.5">
+                  {accessibleData.user.managed_regions?.join(', ') || 'None'}
+                </div>
+              </div>
+              <div>
+                <div className="font-bold text-muted uppercase text-[10px]">Managed Countries</div>
+                <div className="font-semibold text-ink mt-0.5">
+                  {accessibleData.user.managed_countries?.join(', ') || 'None'}
+                </div>
+              </div>
+            </div>
+
+            <input
+              value={accessSearch}
+              onChange={(e) => setAccessSearch(e.target.value)}
+              placeholder="Filter accessible companies by name, country, or reason..."
+              className="w-full h-8 rounded-full border border-border px-3 text-xs"
+            />
+
+            <div className="max-h-72 overflow-y-auto divide-y divide-border-subtle border border-border-subtle rounded-xl">
+              {(accessibleData.companies || [])
+                .filter((c: any) => {
+                  const q = accessSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return `${c.name} ${c.country || ''} ${c.access_reasons.join(' ')}`
+                    .toLowerCase()
+                    .includes(q);
+                })
+                .slice(0, 200)
+                .map((c: any) => (
+                  <div key={c.id} className="p-2.5 flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <div className="font-bold text-ink">{c.name}</div>
+                      <div className="text-[11px] text-muted">
+                        {[c.country, c.region, c.customer_type].filter(Boolean).join(' · ')}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {c.access_reasons.map((reason: string) => (
+                        <StatusChip key={reason} label={reason} tone="brand" />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+
       {/* Invite User Modal */}
       <Modal
         open={inviteOpen}
-        onClose={() => setInviteOpen(false)}
+        onClose={() => {
+          setInviteOpen(false);
+          setInviteSummary(null);
+        }}
         title="Invite CRM User"
+        subtitle="Add a user so they can sign in with Google (@earthfoam.com) or Email & Password (@earthfoam.lk)."
         footer={
-          <>
-            <Button variant="outlined" onClick={() => setInviteOpen(false)}>
-              Cancel
+          inviteSummary ? (
+            <Button
+              variant="primary"
+              onClick={() => {
+                setInviteOpen(false);
+                setInviteSummary(null);
+              }}
+            >
+              Done
             </Button>
-            <Button type="submit" form="invite-user-form" variant="primary" loading={saving}>
-              Create User
-            </Button>
-          </>
+          ) : (
+            <>
+              <Button variant="outlined" onClick={() => setInviteOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" form="invite-user-form" variant="primary" loading={saving}>
+                Create User
+              </Button>
+            </>
+          )
         }
       >
+        {inviteSummary ? (
+          <div className="space-y-3 text-xs">
+            <div className="p-3 rounded-xl bg-[#DCFCE7] text-[#166534] font-semibold">
+              User created! Copy and send these login instructions to them:
+            </div>
+            <pre className="p-3 rounded-xl bg-surface-subtle border border-border-subtle whitespace-pre-wrap font-sans text-xs text-ink">
+              {inviteSummary}
+            </pre>
+            <Button
+              type="button"
+              variant="tonal"
+              size="sm"
+              onClick={() => {
+                navigator.clipboard.writeText(inviteSummary);
+                setInviteCopied(true);
+              }}
+            >
+              <Copy className="w-3.5 h-3.5" />
+              {inviteCopied ? 'Copied!' : 'Copy Invite Message'}
+            </Button>
+          </div>
+        ) : (
         <form id="invite-user-form" onSubmit={handleInvite} className="space-y-3 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
@@ -1015,19 +1217,29 @@ export const SettingsPage: React.FC = () => {
             </div>
             <div className="sm:col-span-2">
               <label className="font-bold text-ink block mb-1">
-                Managed Countries (for Regional Manager, comma-separated)
+                Managed Regions (multi-select)
               </label>
-              <input
-                value={inviteForm.managed_countries}
-                onChange={(e) =>
-                  setInviteForm({ ...inviteForm, managed_countries: e.target.value })
-                }
-                placeholder="e.g. United States, Canada"
-                className="w-full h-8 rounded-lg border border-border px-2.5"
+              <MultiSearchSelect
+                values={inviteForm.managed_regions}
+                onChange={(vals) => setInviteForm({ ...inviteForm, managed_regions: vals })}
+                options={regionOptions}
+                placeholder="Select managed regions..."
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="font-bold text-ink block mb-1">
+                Managed Countries (multi-select)
+              </label>
+              <MultiSearchSelect
+                values={inviteForm.managed_countries}
+                onChange={(vals) => setInviteForm({ ...inviteForm, managed_countries: vals })}
+                options={countryOptions}
+                placeholder="Select managed countries..."
               />
             </div>
           </div>
         </form>
+        )}
       </Modal>
     </div>
   );

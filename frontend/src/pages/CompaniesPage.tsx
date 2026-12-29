@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ColumnDef, ColumnFiltersState } from '@tanstack/react-table';
 import {
+  AlertTriangle,
   ArrowUpRight,
   ChevronDown,
   ChevronRight,
@@ -96,6 +97,7 @@ export const CompaniesPage: React.FC = () => {
   const [noteText, setNoteText] = useState('');
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [dupMatches, setDupMatches] = useState<any[]>([]);
 
   const [form, setForm] = useState({
     name: '',
@@ -109,10 +111,24 @@ export const CompaniesPage: React.FC = () => {
     shared_user_ids: [] as string[],
     erp_company_id: division || 3,
     initial_amount: '15000',
-    primary_contact_name: '',
-    primary_contact_email: '',
-    primary_contact_phone: '',
+    contacts: [{ full_name: '', title: '', role_tag: 'PRIMARY', email: '', phone: '' }],
   });
+
+  useEffect(() => {
+    if (!createOpen || form.name.trim().length < 3) {
+      setDupMatches([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      api
+        .get(
+          `/companies/check-duplicate?name=${encodeURIComponent(form.name.trim())}&division=${form.erp_company_id}`,
+        )
+        .then((res) => setDupMatches(res.data || []))
+        .catch(() => setDupMatches([]));
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [createOpen, form.name, form.erp_company_id]);
 
   useEffect(() => {
     const c = searchParams.get('country');
@@ -364,6 +380,13 @@ export const CompaniesPage: React.FC = () => {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    const filledContacts = form.contacts.filter((c) => c.full_name.trim());
+    for (const c of filledContacts) {
+      if (!c.email.trim() && !c.phone.trim()) {
+        setFormError(`Contact "${c.full_name}" requires either an email or a phone number.`);
+        return;
+      }
+    }
     setSaving(true);
     try {
       await api.post('/companies', {
@@ -378,16 +401,20 @@ export const CompaniesPage: React.FC = () => {
         shared_user_ids: form.shared_user_ids.map(Number),
         erp_company_id: Number(form.erp_company_id),
         initial_amount: Number(form.initial_amount || 0),
-        primary_contact: form.primary_contact_name
-          ? {
-              full_name: form.primary_contact_name,
-              email: form.primary_contact_email,
-              phone: form.primary_contact_phone,
-            }
-          : undefined,
+        contacts: filledContacts,
       });
       setCreateOpen(false);
+      setDupMatches([]);
+      setForm((prev) => ({
+        ...prev,
+        name: '',
+        city: '',
+        website: '',
+        email_domains: '',
+        contacts: [{ full_name: '', title: '', role_tag: 'PRIMARY', email: '', phone: '' }],
+      }));
       qc.invalidateQueries({ queryKey: ['companies'] });
+      qc.invalidateQueries({ queryKey: ['contacts'] });
       qc.invalidateQueries({ queryKey: ['opportunities'] });
     } catch (err: any) {
       setFormError(err?.response?.data?.message || 'Failed to create company.');
@@ -1089,13 +1116,33 @@ export const CompaniesPage: React.FC = () => {
                                         {m.attachments?.length > 0 ? (
                                           <div className="flex flex-wrap gap-1.5 pt-1">
                                             {m.attachments.map((att: any) => (
-                                              <span
+                                              <button
                                                 key={att.id}
-                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface-muted border border-border-subtle text-[11px] font-semibold text-ink"
+                                                type="button"
+                                                onClick={async (e) => {
+                                                  e.stopPropagation();
+                                                  try {
+                                                    const res = await api.get(
+                                                      `/companies/emails/attachments/${att.id}/url`,
+                                                    );
+                                                    if (res.data?.url) window.open(res.data.url, '_blank');
+                                                  } catch (err: any) {
+                                                    window.alert(
+                                                      err?.response?.data?.message ||
+                                                        'Attachment file is not stored in S3.',
+                                                    );
+                                                  }
+                                                }}
+                                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold ${
+                                                  att.s3_key
+                                                    ? 'bg-brand-bg/60 border-brand/40 text-brand-text hover:bg-brand-bg cursor-pointer'
+                                                    : 'bg-surface-muted border-border-subtle text-muted cursor-default'
+                                                }`}
+                                                title={att.s3_key ? 'Open attachment' : 'Metadata only'}
                                               >
                                                 <Paperclip className="w-3 h-3" />
                                                 {att.filename}
-                                              </span>
+                                              </button>
                                             ))}
                                           </div>
                                         ) : null}
@@ -1251,39 +1298,58 @@ export const CompaniesPage: React.FC = () => {
       <Modal
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        title="Import Country CRM Excel (.xlsx)"
-        subtitle="Uses the Canada - CRM.xlsx format (Customer ID, Company Name, Contacts 1–7, Contact Type, Sales Person)."
+        title="Import Companies & Contacts (.xlsx)"
+        subtitle="Download the sample Excel template, fill in your companies and contact persons, and upload it here."
         maxWidth="sm"
         footer={
-          <>
-            <Button variant="outlined" onClick={() => setImportOpen(false)}>
-              Close
-            </Button>
+          <div className="w-full flex items-center justify-between gap-2">
             <Button
-              variant="primary"
-              disabled={!importFile}
-              loading={saving}
+              type="button"
+              variant="tonal"
+              size="sm"
               onClick={async () => {
-                if (!importFile) return;
-                setSaving(true);
-                try {
-                  const fd = new FormData();
-                  fd.append('file', importFile);
-                  if (division) fd.append('erp_company_id', String(division));
-                  const res = await api.post('/companies/import-excel', fd);
-                  setImportResult(res.data);
-                  qc.invalidateQueries({ queryKey: ['companies'] });
-                  qc.invalidateQueries({ queryKey: ['contacts'] });
-                  qc.invalidateQueries({ queryKey: ['opportunities'] });
-                  qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
-                } finally {
-                  setSaving(false);
-                }
+                const res = await api.get('/companies/import-template', { responseType: 'blob' });
+                const url = URL.createObjectURL(res.data);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'Earthfoam_CRM_Import_Template.xlsx';
+                a.click();
+                URL.revokeObjectURL(url);
               }}
             >
-              Upload &amp; Import
+              <Download className="w-3.5 h-3.5" />
+              Sample Excel
             </Button>
-          </>
+            <div className="flex items-center gap-2">
+              <Button variant="outlined" onClick={() => setImportOpen(false)}>
+                Close
+              </Button>
+              <Button
+                variant="primary"
+                disabled={!importFile}
+                loading={saving}
+                onClick={async () => {
+                  if (!importFile) return;
+                  setSaving(true);
+                  try {
+                    const fd = new FormData();
+                    fd.append('file', importFile);
+                    if (division) fd.append('erp_company_id', String(division));
+                    const res = await api.post('/companies/import-excel', fd);
+                    setImportResult(res.data);
+                    qc.invalidateQueries({ queryKey: ['companies'] });
+                    qc.invalidateQueries({ queryKey: ['contacts'] });
+                    qc.invalidateQueries({ queryKey: ['opportunities'] });
+                    qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+              >
+                Upload &amp; Import
+              </Button>
+            </div>
+          </div>
         }
       >
         <div className="space-y-3 text-xs">
@@ -1517,6 +1583,33 @@ export const CompaniesPage: React.FC = () => {
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 className="w-full h-8 rounded-lg border border-border px-2.5"
               />
+              {dupMatches.length > 0 ? (
+                <div className="mt-1.5 p-2 rounded-lg bg-[#FEF3C7] border border-[#F59E0B] text-[#92400E] space-y-1">
+                  <div className="font-bold flex items-center gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    Possible duplicate company found:
+                  </div>
+                  {dupMatches.map((m) => (
+                    <div key={m.id} className="flex items-center justify-between gap-2">
+                      <span>
+                        <strong>{m.name}</strong> ({m.similarity}% match
+                        {m.country ? ` · ${m.country}` : ''} · {m.customer_type})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreateOpen(false);
+                          setSelectedId(m.id);
+                          setDrawerTab('overview');
+                        }}
+                        className="underline font-bold shrink-0"
+                      >
+                        Open Existing
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
             <div>
               <label className="font-bold text-ink block mb-1">Customer Type</label>
@@ -1590,22 +1683,111 @@ export const CompaniesPage: React.FC = () => {
                 </div>
               </>
             ) : null}
-            <div>
-              <label className="font-bold text-ink block mb-1">Primary Contact Name</label>
-              <input
-                value={form.primary_contact_name}
-                onChange={(e) => setForm({ ...form, primary_contact_name: e.target.value })}
-                className="w-full h-8 rounded-lg border border-border px-2.5"
-              />
-            </div>
-            <div>
-              <label className="font-bold text-ink block mb-1">Primary Contact Email</label>
-              <input
-                type="email"
-                value={form.primary_contact_email}
-                onChange={(e) => setForm({ ...form, primary_contact_email: e.target.value })}
-                className="w-full h-8 rounded-lg border border-border px-2.5"
-              />
+            <div className="sm:col-span-2 pt-2 border-t border-border-subtle space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="font-bold text-ink">
+                  Contact Persons (Email or Phone required per contact)
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      contacts: [
+                        ...form.contacts,
+                        { full_name: '', title: '', role_tag: 'OTHER', email: '', phone: '' },
+                      ],
+                    })
+                  }
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-brand-text hover:underline"
+                >
+                  <Plus className="w-3 h-3" />
+                  Add Contact
+                </button>
+              </div>
+              {form.contacts.map((c, idx) => (
+                <div
+                  key={idx}
+                  className="p-2 rounded-xl bg-surface-subtle border border-border-subtle space-y-1.5"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                    <input
+                      value={c.full_name}
+                      onChange={(e) => {
+                        const next = [...form.contacts];
+                        next[idx] = { ...c, full_name: e.target.value };
+                        setForm({ ...form, contacts: next });
+                      }}
+                      placeholder="Contact Name"
+                      className="h-7 rounded-lg border border-border bg-white px-2"
+                    />
+                    <input
+                      value={c.title}
+                      onChange={(e) => {
+                        const next = [...form.contacts];
+                        next[idx] = { ...c, title: e.target.value };
+                        setForm({ ...form, contacts: next });
+                      }}
+                      placeholder="Title (e.g. Buyer)"
+                      className="h-7 rounded-lg border border-border bg-white px-2"
+                    />
+                    <select
+                      value={c.role_tag}
+                      onChange={(e) => {
+                        const next = [...form.contacts];
+                        next[idx] = { ...c, role_tag: e.target.value };
+                        setForm({ ...form, contacts: next });
+                      }}
+                      className="h-7 rounded-lg border border-border bg-white px-2"
+                    >
+                      <option value="PRIMARY">Primary</option>
+                      <option value="PURCHASING">Purchasing</option>
+                      <option value="FINANCE">Finance</option>
+                      <option value="LOGISTICS">Logistics</option>
+                      <option value="MARKETING">Marketing</option>
+                      <option value="OTHER">Other</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="email"
+                      value={c.email}
+                      onChange={(e) => {
+                        const next = [...form.contacts];
+                        next[idx] = { ...c, email: e.target.value };
+                        setForm({ ...form, contacts: next });
+                      }}
+                      placeholder="Email *"
+                      className="flex-1 h-7 rounded-lg border border-border bg-white px-2"
+                    />
+                    <input
+                      value={c.phone}
+                      onChange={(e) => {
+                        const next = [...form.contacts];
+                        next[idx] = { ...c, phone: e.target.value };
+                        setForm({ ...form, contacts: next });
+                      }}
+                      placeholder="Phone *"
+                      className="flex-1 h-7 rounded-lg border border-border bg-white px-2"
+                    />
+                    {form.contacts.length > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm({
+                            ...form,
+                            contacts: form.contacts.filter((_, i) => i !== idx),
+                          })
+                        }
+                        className="p-1 text-muted hover:text-[#B42318]"
+                        title="Remove contact"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         </form>
