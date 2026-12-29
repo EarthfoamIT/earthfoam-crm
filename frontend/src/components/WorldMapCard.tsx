@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { geoNaturalEarth1, geoPath } from 'd3-geo';
 import { feature } from 'topojson-client';
 import { RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
@@ -32,6 +32,7 @@ export const WorldMapCard: React.FC<WorldMapCardProps> = ({ byCountry, onSelectC
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ x: number; y: number; panX: number; panY: number; moved: boolean } | null>(
     null,
   );
@@ -68,10 +69,40 @@ export const WorldMapCard: React.FC<WorldMapCardProps> = ({ byCountry, onSelectC
     setPan({ x: 0, y: 0 });
   };
 
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.01);
+      setZoom((prev) => {
+        const next = clampZoom(prev * factor);
+        if (next === 1) setPan({ x: 0, y: 0 });
+        return next;
+      });
+    };
+
+    const onGesture = (e: Event) => {
+      e.preventDefault();
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('gesturestart', onGesture, { passive: false });
+    el.addEventListener('gesturechange', onGesture, { passive: false });
+
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('gesturestart', onGesture);
+      el.removeEventListener('gesturechange', onGesture);
+    };
+  }, []);
+
   return (
     <Card
       title="Global CRM Map"
-      subtitle="Scroll or use +/- to zoom · Drag to pan · Click any highlighted country"
+      subtitle="Pinch / Ctrl+scroll or use +/- to zoom · Drag to pan · Click any highlighted country"
       headerAction={
         <div className="flex items-center gap-1 bg-surface-muted p-0.5 rounded-full border border-border-subtle">
           {[
@@ -95,18 +126,11 @@ export const WorldMapCard: React.FC<WorldMapCardProps> = ({ byCountry, onSelectC
       bodyClassName="p-2"
     >
       <div
+        ref={containerRef}
+        style={{ touchAction: zoom > 1 ? 'none' : 'pan-y' }}
         className={`relative overflow-hidden rounded-lg select-none ${
           zoom > 1 ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : ''
         }`}
-        onWheel={(e) => {
-          e.preventDefault();
-          const factor = e.deltaY < 0 ? 1.2 : 0.84;
-          setZoom((prev) => {
-            const next = clampZoom(prev * factor);
-            if (next === 1) setPan({ x: 0, y: 0 });
-            return next;
-          });
-        }}
         onMouseDown={(e) => {
           if (zoom <= 1) return;
           setDragging(true);
