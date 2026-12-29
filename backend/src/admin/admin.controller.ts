@@ -112,6 +112,11 @@ export class AdminController {
     return this.admin.createActivity(user, body);
   }
 
+  @Patch('activities/:id')
+  updateActivityNote(@Param('id') id: string, @Body() body: { body?: string | null }) {
+    return this.admin.updateActivityNote(Number(id), body?.body);
+  }
+
   @Get('tasks')
   getTasks(@CurrentUser() user: CrmAuthUser) {
     return this.admin.getTasks(user);

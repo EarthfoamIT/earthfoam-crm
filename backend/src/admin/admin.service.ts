@@ -439,6 +439,17 @@ export class AdminService {
     return { id: Number(res.insertId) };
   }
 
+  async updateActivityNote(id: number, noteBody?: string | null) {
+    const rows = await this.db.query<any[]>(
+      `SELECT id FROM crm_activities WHERE id = ? LIMIT 1`,
+      [id],
+    );
+    if (!rows?.[0]) throw new BadRequestException('Activity not found.');
+    const cleaned = String(noteBody ?? '').trim() || null;
+    await this.db.execute(`UPDATE crm_activities SET body = ? WHERE id = ?`, [cleaned, id]);
+    return { id, body: cleaned };
+  }
+
   getTasks(user: CrmAuthUser) {
     const whereUser =
       user.role === 'SUPER_ADMIN' || user.role === 'DIVISION_ADMIN'

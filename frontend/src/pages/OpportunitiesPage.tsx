@@ -197,6 +197,9 @@ export const OpportunitiesPage: React.FC = () => {
   const [editingOpp, setEditingOpp] = useState<any | null>(null);
   const [oppTab, setOppTab] = useState<'followups' | 'details'>('followups');
   const [timelineFilter, setTimelineFilter] = useState<'ALL' | 'STAGE_CHANGE' | 'FOLLOWUPS' | 'NOTES'>('ALL');
+  const [editingStageNoteId, setEditingStageNoteId] = useState<number | null>(null);
+  const [stageNoteDraft, setStageNoteDraft] = useState('');
+  const [savingStageNote, setSavingStageNote] = useState(false);
   const [actionMode, setActionMode] = useState<'log' | 'schedule'>('log');
   const [activeDragOpp, setActiveDragOpp] = useState<any | null>(null);
   const [stageMove, setStageMove] = useState<{
@@ -969,7 +972,72 @@ export const OpportunitiesPage: React.FC = () => {
                                 {a.created_by_name} · {formatDateTime(a.created_at)}
                               </span>
                             </div>
-                            {a.body ? <p className="text-muted mt-1">{a.body}</p> : null}
+                            {isStage && editingStageNoteId === a.id ? (
+                              <div className="mt-2 space-y-1.5">
+                                <textarea
+                                  rows={2}
+                                  autoFocus
+                                  value={stageNoteDraft}
+                                  onChange={(e) => setStageNoteDraft(e.target.value)}
+                                  placeholder="Add context for this stage change (e.g., sample specs, quote outcome)..."
+                                  className="w-full rounded-lg border border-border bg-white p-2 text-xs focus:outline-none focus:border-brand"
+                                />
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outlined"
+                                    onClick={() => {
+                                      setEditingStageNoteId(null);
+                                      setStageNoteDraft('');
+                                    }}
+                                  >
+                                    Cancel
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    loading={savingStageNote}
+                                    onClick={async () => {
+                                      setSavingStageNote(true);
+                                      try {
+                                        await api.patch(`/activities/${a.id}`, {
+                                          body: stageNoteDraft,
+                                        });
+                                        setEditingStageNoteId(null);
+                                        setStageNoteDraft('');
+                                        qc.invalidateQueries({
+                                          queryKey: ['opp-activities', editingOpp.id],
+                                        });
+                                        qc.invalidateQueries({ queryKey: ['opportunities'] });
+                                      } finally {
+                                        setSavingStageNote(false);
+                                      }
+                                    }}
+                                  >
+                                    Save Note
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <>
+                                {a.body ? <p className="text-muted mt-1">{a.body}</p> : null}
+                                {isStage ? (
+                                  <div className="mt-1 flex justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingStageNoteId(a.id);
+                                        setStageNoteDraft(a.body || '');
+                                      }}
+                                      className="text-[10px] font-semibold text-brand-text hover:underline"
+                                    >
+                                      {a.body ? 'Edit note' : '+ Add note'}
+                                    </button>
+                                  </div>
+                                ) : null}
+                              </>
+                            )}
                           </div>
                         );
                       })}
