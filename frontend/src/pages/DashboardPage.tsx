@@ -343,7 +343,7 @@ export const DashboardPage: React.FC = () => {
         maxWidth="lg"
         footer={
           <>
-            <Button variant="secondary" size="sm" onClick={() => setSelectedMonth(null)}>
+            <Button variant="outlined" size="sm" onClick={() => setSelectedMonth(null)}>
               Close
             </Button>
             <Button
