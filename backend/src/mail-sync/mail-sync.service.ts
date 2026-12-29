@@ -1,0 +1,585 @@
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { google } from 'googleapis';
+import { ImapFlow } from 'imapflow';
+import crypto from 'crypto';
+import { DbService } from '../db/db.service';
+import { decryptSecret, encryptSecret } from '../common/crypto.util';
+import { CrmAuthUser, splitCsv } from '../common/visibility.util';
+
+const INTERNAL_DOMAINS = new Set(['earthfoam.com', 'earthfoam.lk']);
+
+function extractEmailAddresses(raw?: string | null): string[] {
+  if (!raw) return [];
+  const matches = String(raw).match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) || [];
+  return Array.from(new Set(matches.map((m) => m.toLowerCase())));
+}
+
+function decodeBase64Url(data?: string | null): string {
+  if (!data) return '';
+  const b64 = data.replace(/-/g, '+').replace(/_/g, '/');
+  return Buffer.from(b64, 'base64').toString('utf8');
+}
+
+function stripHtmlTags(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function extractGmailBodyAndAttachments(payload: any): {
+  bodyText: string;
+  attachments: Array<{ filename: string; mimeType: string; sizeBytes: number }>;
+} {
+  let plain = '';
+  let html = '';
+  const attachments: Array<{ filename: string; mimeType: string; sizeBytes: number }> = [];
+
+  const walk = (part: any) => {
+    if (!part) return;
+    if (part.filename && part.body?.attachmentId) {
+      attachments.push({
+        filename: String(part.filename).slice(0, 255),
+        mimeType: String(part.mimeType || 'application/octet-stream').slice(0, 120),
+        sizeBytes: Number(part.body?.size || 0),
+      });
+    }
+    if (part.mimeType === 'text/plain' && part.body?.data && !plain) {
+      plain = decodeBase64Url(part.body.data);
+    } else if (part.mimeType === 'text/html' && part.body?.data && !html) {
+      html = decodeBase64Url(part.body.data);
+    }
+    if (Array.isArray(part.parts)) {
+      for (const child of part.parts) walk(child);
+    }
+  };
+
+  walk(payload);
+  const text = (plain || (html ? stripHtmlTags(html) : '')).trim().slice(0, 50000);
+  return { bodyText: text, attachments };
+}
+
+@Injectable()
+export class MailSyncService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(MailSyncService.name);
+  private readonly inFlightAccounts = new Set<number>();
+  private syncTimer: NodeJS.Timeout | null = null;
+
+  constructor(
+    private readonly db: DbService,
+    private readonly config: ConfigService,
+  ) {}
+
+  onModuleInit() {
+    this.syncTimer = setInterval(() => {
+      this.syncAllActiveAccounts().catch((err) =>
+        this.logger.warn(`Background mail sync error: ${err?.message || err}`),
+      );
+    }, 300_000);
+  }
+
+  onModuleDestroy() {
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
+  }
+
+  private async syncAllActiveAccounts() {
+    const accounts = await this.db.query<any[]>(
+      `SELECT id FROM crm_mail_accounts WHERE is_active = 1`,
+    );
+    for (const acc of accounts) {
+      await this.syncAccountById(Number(acc.id)).catch((err) =>
+        this.logger.warn(`Scheduled sync failed for account #${acc.id}: ${err?.message || err}`),
+      );
+    }
+  }
+
+  getMyAccounts(userId: number) {
+    return this.db.query(
+      `SELECT id, user_id, email, provider, imap_host, imap_port, sync_cursor, is_active, last_synced_at, created_at
+       FROM crm_mail_accounts
+       WHERE user_id = ? AND is_active = 1
+       ORDER BY id DESC`,
+      [userId],
+    );
+  }
+
+  async connectImap(
+    user: CrmAuthUser,
+    body: { email?: string; imap_host?: string; imap_port?: number; password: string },
+  ) {
+    const email = String(body?.email || user.email).trim().toLowerCase();
+    const host = String(body?.imap_host || 'mail.earthfoam.lk').trim();
+    const port = Number(body?.imap_port || 993);
+    const password = String(body?.password || '');
+    if (!email || !host || !password) {
+      throw new BadRequestException('Email, IMAP host, and password are required.');
+    }
+
+    const key = this.config.get<string>('MAIL_ENCRYPTION_KEY', '');
+    const encrypted = encryptSecret(password, key);
+
+    await this.db.execute(
+      `INSERT INTO crm_mail_accounts
+        (user_id, email, provider, imap_host, imap_port, encrypted_imap_password, is_active)
+       VALUES (?, ?, 'IMAP', ?, ?, ?, 1)
+       ON DUPLICATE KEY UPDATE
+         provider = 'IMAP',
+         imap_host = VALUES(imap_host),
+         imap_port = VALUES(imap_port),
+         encrypted_imap_password = VALUES(encrypted_imap_password),
+         is_active = 1`,
+      [user.id, email, host, port, encrypted],
+    );
+
+    return this.getMyAccounts(user.id);
+  }
+
+  getGmailConnectUrl(user: CrmAuthUser) {
+    const clientId = this.config.get<string>('GOOGLE_CLIENT_ID', '');
+    const clientSecret = this.config.get<string>('GOOGLE_CLIENT_SECRET', '');
+    const redirectUri = this.config.get<string>('GOOGLE_REDIRECT_URI', '');
+
+    if (!clientId || !clientSecret || !redirectUri) {
+      return {
+        configured: false,
+        message:
+          'Google OAuth is not configured in .env yet (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI).',
+      };
+    }
+
+    const oauth2 = new google.auth.OAuth2(clientId, clientSecret, redirectUri);
+    const jwtSecret = this.config.get<string>('JWT_SECRET', 'dev_secret');
+    const statePayload = `${user.id}:${Date.now()}`;
+    const sig = crypto.createHmac('sha256', jwtSecret).update(statePayload).digest('hex').slice(0, 16);
+    const url = oauth2.generateAuthUrl({
+      access_type: 'offline',
+      prompt: 'consent',
+      scope: ['https://www.googleapis.com/auth/gmail.readonly'],
+      state: `${statePayload}:${sig}`,
+    });
+    return { configured: true, url };
+  }
+
+  async handleGmailCallback(code?: string, state?: string, error?: string): Promise<string> {
+    const frontendUrl = this.config.get<string>('FRONTEND_URL', 'http://localhost:5173');
+    if (error || !code || !state) {
+      return `${frontendUrl}/settings?gmail=error&msg=${encodeURIComponent(error || 'Missing OAuth code')}`;
+    }
+
+    try {
+      const parts = state.split(':');
+      if (parts.length !== 3) throw new Error('Invalid OAuth state');
+      const [userIdStr, tsStr, sig] = parts;
+      const userId = Number(userIdStr);
+      const ts = Number(tsStr);
+      if (!userId || !ts || Date.now() - ts > 15 * 60 * 1000) {
+        throw new Error('OAuth state expired');
+      }
+
+      const jwtSecret = this.config.get<string>('JWT_SECRET', 'dev_secret');
+      const expectedSig = crypto
+        .createHmac('sha256', jwtSecret)
+        .update(`${userIdStr}:${tsStr}`)
+        .digest('hex')
+        .slice(0, 16);
+      if (sig !== expectedSig) throw new Error('Invalid OAuth signature');
+
+      const clientId = this.config.get<string>('GOOGLE_CLIENT_ID', '');
+      const clientSecret = this.config.get<string>('GOOGLE_CLIENT_SECRET', '');
+      const redirectUri = this.config.get<string>('GOOGLE_REDIRECT_URI', '');
+      const oauth2 = new google.auth.OAuth2(clientId, clientSecret, redirectUri);
+
+      const { tokens } = await oauth2.getToken(code);
+      oauth2.setCredentials(tokens);
+
+      const gmail = google.gmail({ version: 'v1', auth: oauth2 });
+      const profile = await gmail.users.getProfile({ userId: 'me' });
+      const emailAddress = String(profile.data.emailAddress || '').trim().toLowerCase();
+      if (!emailAddress) throw new Error('Could not read Gmail profile email');
+
+      const encKey = this.config.get<string>('MAIL_ENCRYPTION_KEY', '');
+      const encAccess = tokens.access_token ? encryptSecret(tokens.access_token, encKey) : null;
+      const encRefresh = tokens.refresh_token ? encryptSecret(tokens.refresh_token, encKey) : null;
+      const expiryDate = tokens.expiry_date ? new Date(tokens.expiry_date) : null;
+
+      await this.db.execute(
+        `INSERT INTO crm_mail_accounts
+          (user_id, email, provider, encrypted_access_token, encrypted_refresh_token, token_expiry, is_active)
+         VALUES (?, ?, 'GMAIL', ?, ?, ?, 1)
+         ON DUPLICATE KEY UPDATE
+           provider = 'GMAIL',
+           encrypted_access_token = VALUES(encrypted_access_token),
+           encrypted_refresh_token = COALESCE(VALUES(encrypted_refresh_token), encrypted_refresh_token),
+           token_expiry = VALUES(token_expiry),
+           is_active = 1`,
+        [userId, emailAddress, encAccess, encRefresh, expiryDate],
+      );
+
+      const rows = await this.db.query<any[]>(
+        `SELECT id FROM crm_mail_accounts WHERE user_id = ? AND email = ? LIMIT 1`,
+        [userId, emailAddress],
+      );
+      if (rows?.[0]?.id) {
+        void this.syncAccountById(Number(rows[0].id)).catch((err) =>
+          this.logger.warn(`Initial Gmail sync failed for ${emailAddress}: ${err?.message || err}`),
+        );
+      }
+
+      return `${frontendUrl}/settings?gmail=connected&email=${encodeURIComponent(emailAddress)}`;
+    } catch (err: any) {
+      this.logger.warn(`Gmail OAuth callback error: ${err?.message || err}`);
+      return `${frontendUrl}/settings?gmail=error&msg=${encodeURIComponent(err?.message || 'OAuth failed')}`;
+    }
+  }
+
+  async disconnect(userId: number, accountId: number) {
+    await this.db.execute(
+      `UPDATE crm_mail_accounts SET is_active = 0 WHERE id = ? AND user_id = ?`,
+      [accountId, userId],
+    );
+    return { ok: true };
+  }
+
+  private async buildMatchingIndex() {
+    const contacts = await this.db.query<any[]>(
+      `SELECT id, company_id, LOWER(TRIM(email)) AS email FROM crm_contacts WHERE deleted_at IS NULL AND email IS NOT NULL`,
+    );
+    const companies = await this.db.query<any[]>(
+      `SELECT id, email_domains FROM crm_companies WHERE deleted_at IS NULL AND email_domains IS NOT NULL`,
+    );
+
+    const byEmail = new Map<string, { companyId: number | null; contactId: number }>();
+    for (const c of contacts) {
+      if (c.email) byEmail.set(c.email, { companyId: c.company_id ? Number(c.company_id) : null, contactId: Number(c.id) });
+    }
+
+    const byDomain = new Map<string, number>();
+    for (const comp of companies) {
+      for (const dom of splitCsv(comp.email_domains)) {
+        byDomain.set(dom.toLowerCase(), Number(comp.id));
+      }
+    }
+    return { byEmail, byDomain };
+  }
+
+  async syncNow(user: CrmAuthUser, accountId: number) {
+    const rows = await this.db.query<any[]>(
+      `SELECT * FROM crm_mail_accounts WHERE id = ? AND user_id = ? AND is_active = 1 LIMIT 1`,
+      [accountId, user.id],
+    );
+    const account = rows?.[0];
+    if (!account) throw new NotFoundException('Mail account not found.');
+    return this.syncAccount(account);
+  }
+
+  private async syncAccountById(accountId: number) {
+    const rows = await this.db.query<any[]>(
+      `SELECT * FROM crm_mail_accounts WHERE id = ? AND is_active = 1 LIMIT 1`,
+      [accountId],
+    );
+    if (!rows?.[0]) return { status: 'not_found', checked: 0, inserted: 0 };
+    return this.syncAccount(rows[0]);
+  }
+
+  private async syncAccount(account: any) {
+    const accountId = Number(account.id);
+    if (this.inFlightAccounts.has(accountId)) {
+      return { status: 'already_running', checked: 0, inserted: 0 };
+    }
+
+    this.inFlightAccounts.add(accountId);
+    try {
+      if (account.provider === 'IMAP') {
+        return await this.syncImapAccount(account);
+      }
+      if (account.provider === 'GMAIL') {
+        return await this.syncGmailAccount(account);
+      }
+      return { status: 'unsupported', checked: 0, inserted: 0 };
+    } finally {
+      this.inFlightAccounts.delete(accountId);
+    }
+  }
+
+  private async syncGmailAccount(account: any) {
+    const clientId = this.config.get<string>('GOOGLE_CLIENT_ID', '');
+    const clientSecret = this.config.get<string>('GOOGLE_CLIENT_SECRET', '');
+    const redirectUri = this.config.get<string>('GOOGLE_REDIRECT_URI', '');
+    const encKey = this.config.get<string>('MAIL_ENCRYPTION_KEY', '');
+
+    if (!clientId || !clientSecret) {
+      throw new BadRequestException('Google OAuth credentials are not configured.');
+    }
+    if (!account.encrypted_access_token && !account.encrypted_refresh_token) {
+      throw new BadRequestException('Gmail OAuth token missing. Please reconnect Gmail.');
+    }
+
+    const oauth2 = new google.auth.OAuth2(clientId, clientSecret, redirectUri);
+    oauth2.setCredentials({
+      access_token: account.encrypted_access_token
+        ? decryptSecret(account.encrypted_access_token, encKey)
+        : undefined,
+      refresh_token: account.encrypted_refresh_token
+        ? decryptSecret(account.encrypted_refresh_token, encKey)
+        : undefined,
+      expiry_date: account.token_expiry ? new Date(account.token_expiry).getTime() : undefined,
+    });
+
+    oauth2.on('tokens', (tokens) => {
+      if (tokens.access_token) {
+        const encAccess = encryptSecret(tokens.access_token, encKey);
+        const expiry = tokens.expiry_date ? new Date(tokens.expiry_date) : null;
+        void this.db.execute(
+          `UPDATE crm_mail_accounts SET encrypted_access_token = ?, token_expiry = ? WHERE id = ?`,
+          [encAccess, expiry, account.id],
+        );
+      }
+    });
+
+    const gmail = google.gmail({ version: 'v1', auth: oauth2 });
+    const { byEmail, byDomain } = await this.buildMatchingIndex();
+    const profile = await gmail.users.getProfile({ userId: 'me' });
+    const latestHistoryId = profile.data.historyId ? String(profile.data.historyId) : null;
+
+    const messageIds = new Set<string>();
+    let usedHistory = false;
+
+    if (account.sync_cursor) {
+      try {
+        let pageToken: string | undefined;
+        do {
+          const hist = await gmail.users.history.list({
+            userId: 'me',
+            startHistoryId: String(account.sync_cursor),
+            historyTypes: ['messageAdded'],
+            pageToken,
+          });
+          for (const h of hist.data.history || []) {
+            for (const added of h.messagesAdded || []) {
+              if (added.message?.id) messageIds.add(added.message.id);
+            }
+          }
+          pageToken = hist.data.nextPageToken || undefined;
+        } while (pageToken);
+        usedHistory = true;
+      } catch (err: any) {
+        // 404 means historyId is too old — fall back to 90-day backfill
+        this.logger.warn(`Gmail history fallback for ${account.email}: ${err?.message || err}`);
+      }
+    }
+
+    if (!usedHistory) {
+      let pageToken: string | undefined;
+      for (let page = 0; page < 2; page++) {
+        const listRes = await gmail.users.messages.list({
+          userId: 'me',
+          q: 'newer_than:90d',
+          maxResults: 200,
+          pageToken,
+        });
+        for (const m of listRes.data.messages || []) {
+          if (m.id) messageIds.add(m.id);
+        }
+        pageToken = listRes.data.nextPageToken || undefined;
+        if (!pageToken) break;
+      }
+    }
+
+    const accountEmail = String(account.email || '').toLowerCase();
+    let checked = 0;
+    let inserted = 0;
+
+    for (const msgId of messageIds) {
+      checked++;
+      const msgRes = await gmail.users.messages.get({ userId: 'me', id: msgId, format: 'full' });
+      const msg = msgRes.data;
+      const headers = msg.payload?.headers || [];
+      const getHeader = (name: string) =>
+        headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value || '';
+
+      const fromRaw = getHeader('From');
+      const toRaw = getHeader('To');
+      const ccRaw = getHeader('Cc');
+      const subject = getHeader('Subject') || '(no subject)';
+      const dateRaw = getHeader('Date');
+      const rfcId = getHeader('Message-ID') || `gmail-${msg.id}`;
+
+      const fromAddrs = extractEmailAddresses(fromRaw);
+      const fromAddr = fromAddrs[0] || accountEmail;
+      const toAddrs = extractEmailAddresses(toRaw);
+      const ccAddrs = extractEmailAddresses(ccRaw);
+
+      const direction = fromAddr === accountEmail ? 'OUTBOUND' : 'INBOUND';
+      const externalCandidates = [...fromAddrs, ...toAddrs, ...ccAddrs].filter((addr) => {
+        if (addr === accountEmail) return false;
+        const dom = addr.split('@')[1] || '';
+        return !INTERNAL_DOMAINS.has(dom);
+      });
+
+      let match: { companyId: number | null; contactId: number | null } | null = null;
+      for (const addr of externalCandidates) {
+        if (byEmail.has(addr)) {
+          match = byEmail.get(addr)!;
+          break;
+        }
+        const dom = addr.split('@')[1];
+        if (dom && byDomain.has(dom)) {
+          match = { companyId: byDomain.get(dom)!, contactId: null };
+          break;
+        }
+      }
+      if (!match) continue;
+
+      const { bodyText, attachments } = extractGmailBodyAndAttachments(msg.payload);
+      const sentAt = dateRaw ? new Date(dateRaw) : msg.internalDate ? new Date(Number(msg.internalDate)) : new Date();
+      const snippet = String(msg.snippet || bodyText || subject).slice(0, 480);
+
+      const [res]: any = await this.db.execute(
+        `INSERT IGNORE INTO crm_emails
+          (rfc_message_id, thread_key, company_id, contact_id, mail_account_id, direction,
+           from_email, to_emails, cc_emails, subject, snippet, body_text, has_attachments, sent_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          rfcId.slice(0, 480),
+          String(msg.threadId || rfcId).slice(0, 250),
+          match.companyId,
+          match.contactId,
+          account.id,
+          direction,
+          fromAddr,
+          toAddrs.join(', ') || null,
+          ccAddrs.join(', ') || null,
+          subject.slice(0, 480),
+          snippet,
+          bodyText || null,
+          attachments.length > 0 ? 1 : 0,
+          Number.isNaN(sentAt.getTime()) ? new Date() : sentAt,
+        ],
+      );
+
+      if (res.affectedRows > 0) {
+        inserted++;
+        const emailId = Number(res.insertId);
+        for (const att of attachments) {
+          await this.db.execute(
+            `INSERT INTO crm_email_attachments (email_id, filename, mime_type, size_bytes)
+             VALUES (?, ?, ?, ?)`,
+            [emailId, att.filename, att.mimeType, att.sizeBytes],
+          );
+        }
+      }
+    }
+
+    await this.db.execute(
+      `UPDATE crm_mail_accounts SET sync_cursor = ?, last_synced_at = NOW() WHERE id = ?`,
+      [latestHistoryId || account.sync_cursor || null, account.id],
+    );
+
+    return { status: 'ok', checked, inserted };
+  }
+
+  private async syncImapAccount(account: any) {
+    const encKey = this.config.get<string>('MAIL_ENCRYPTION_KEY', '');
+    const password = decryptSecret(account.encrypted_imap_password, encKey);
+    const { byEmail, byDomain } = await this.buildMatchingIndex();
+
+    const client = new ImapFlow({
+      host: account.imap_host,
+      port: Number(account.imap_port || 993),
+      secure: true,
+      auth: { user: account.email, pass: password },
+      logger: false,
+    });
+
+    let checked = 0;
+    let inserted = 0;
+    let maxUid = Number(account.sync_cursor || 0);
+
+    try {
+      await client.connect();
+      for (const box of ['INBOX', 'Sent']) {
+        try {
+          const lock = await client.getMailboxLock(box);
+          try {
+            const startUid = maxUid > 0 ? `${maxUid + 1}:*` : '1:*';
+            for await (const msg of client.fetch(startUid, { uid: true, envelope: true, source: false })) {
+              checked++;
+              if (msg.uid > maxUid) maxUid = msg.uid;
+              const env = msg.envelope;
+              const rfcId = env?.messageId || `imap-${account.id}-${box}-${msg.uid}`;
+              const fromAddr = String(env?.from?.[0]?.address || '').toLowerCase();
+              const toAddrs = (env?.to || []).map((a: any) => String(a.address || '').toLowerCase()).filter(Boolean);
+
+              const candidates = box === 'Sent' ? toAddrs : [fromAddr];
+              let match: { companyId: number | null; contactId: number | null } | null = null;
+              for (const addr of candidates) {
+                if (byEmail.has(addr)) {
+                  match = byEmail.get(addr)!;
+                  break;
+                }
+                const dom = addr.split('@')[1];
+                if (dom && byDomain.has(dom)) {
+                  match = { companyId: byDomain.get(dom)!, contactId: null };
+                  break;
+                }
+              }
+              if (!match) continue;
+
+              const [res]: any = await this.db.execute(
+                `INSERT IGNORE INTO crm_emails
+                  (rfc_message_id, thread_key, company_id, contact_id, mail_account_id, direction,
+                   from_email, to_emails, subject, snippet, sent_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                  rfcId,
+                  (env?.inReplyTo || env?.subject || rfcId).slice(0, 200),
+                  match.companyId,
+                  match.contactId,
+                  account.id,
+                  box === 'Sent' ? 'OUTBOUND' : 'INBOUND',
+                  fromAddr,
+                  toAddrs.join(', '),
+                  env?.subject || '(no subject)',
+                  env?.subject || '',
+                  env?.date ? new Date(env.date) : new Date(),
+                ],
+              );
+              if (res.affectedRows > 0) inserted++;
+            }
+          } finally {
+            lock.release();
+          }
+        } catch {
+          // Sent folder name varies across IMAP servers; skip missing box
+        }
+      }
+
+      await this.db.execute(
+        `UPDATE crm_mail_accounts SET sync_cursor = ?, last_synced_at = NOW() WHERE id = ?`,
+        [String(maxUid), account.id],
+      );
+      return { status: 'ok', checked, inserted };
+    } catch (err: any) {
+      this.logger.warn(`IMAP sync failed for ${account.email}: ${err.message}`);
+      throw new BadRequestException(`IMAP connection failed: ${err.message}`);
+    } finally {
+      await client.logout().catch(() => {});
+    }
+  }
+}

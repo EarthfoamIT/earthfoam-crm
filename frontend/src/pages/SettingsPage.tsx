@@ -1,0 +1,1034 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
+import { ColumnDef } from '@tanstack/react-table';
+import { Edit3, Mail, Plus, RefreshCw, Trash2, Unplug, UserPlus, Users } from 'lucide-react';
+import api from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
+import {
+  Button,
+  Card,
+  DataTable,
+  Modal,
+  MultiSearchSelect,
+  RichTextEditor,
+  SearchSelect,
+  StatusChip,
+} from '@/components/ui';
+import { formatDateTime } from '@/lib/date';
+
+export const SettingsPage: React.FC = () => {
+  const { user, division } = useAuth();
+  const qc = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'DIVISION_ADMIN';
+  const [activeTab, setActiveTab] = useState<'users' | 'email' | 'erp'>(() =>
+    searchParams.get('gmail') ? 'email' : isAdmin ? 'users' : 'email',
+  );
+  const [syncingId, setSyncingId] = useState<number | null>(null);
+  const [erpSyncing, setErpSyncing] = useState(false);
+  const [erpSyncMsg, setErpSyncMsg] = useState('');
+
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [editUser, setEditUser] = useState<any | null>(null);
+  const [teamModal, setTeamModal] = useState<any | null>(null);
+  const [membersTeam, setMembersTeam] = useState<any | null>(null);
+  const [addMemberUserId, setAddMemberUserId] = useState('');
+  const [signature, setSignature] = useState(user?.signature_html || '');
+  const [sigSaved, setSigSaved] = useState(false);
+  const [imapOpen, setImapOpen] = useState(false);
+  const [imapForm, setImapForm] = useState({
+    email: user?.email || '',
+    imap_host: 'mail.earthfoam.lk',
+    imap_port: '993',
+    password: '',
+  });
+  const [mailMsg, setMailMsg] = useState('');
+
+  useEffect(() => {
+    const gmailStatus = searchParams.get('gmail');
+    if (!gmailStatus) return;
+    if (gmailStatus === 'connected') {
+      const email = searchParams.get('email') || '';
+      setMailMsg(`Connected Gmail (${email})! Initial 90-day sync started.`);
+      qc.invalidateQueries({ queryKey: ['my-mail-accounts'] });
+      qc.invalidateQueries({ queryKey: ['companies'] });
+    } else if (gmailStatus === 'error') {
+      setMailMsg(`Gmail connection failed: ${searchParams.get('msg') || 'Unknown error'}`);
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete('gmail');
+    next.delete('email');
+    next.delete('msg');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, qc]);
+  const [sigBuilder, setSigBuilder] = useState({
+    signOff: 'Best regards,',
+    name: user?.full_name || '',
+    title: '',
+    phone: '',
+    website: 'www.earthfoam.com',
+  });
+  const [saving, setSaving] = useState(false);
+
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState('');
+  const [inviteForm, setInviteForm] = useState({
+    email: '',
+    full_name: '',
+    role: 'REP',
+    erp_company_id: '3',
+    auth_provider: 'GOOGLE',
+    password: '',
+    managed_regions: '',
+    managed_countries: '',
+    team_ids: [] as string[],
+  });
+
+  const { data: users = [], isLoading: usersLoading } = useQuery({
+    queryKey: ['crm-users'],
+    queryFn: async () => (await api.get('/users')).data,
+  });
+
+  const { data: teams = [] } = useQuery({
+    queryKey: ['crm-teams'],
+    queryFn: async () => (await api.get('/teams')).data,
+  });
+
+  const teamOptions = useMemo(
+    () =>
+      teams.map((t: any) => ({
+        value: String(t.id),
+        label: t.name,
+        sublabel: `${t.erp_company_id === 7 ? 'Local' : 'Export'}${t.region ? ` · ${t.region}` : ''}`,
+      })),
+    [teams],
+  );
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return users.filter((u: any) => {
+      if (userRoleFilter && u.role !== userRoleFilter) return false;
+      if (!q) return true;
+      return `${u.full_name || ''} ${u.email || ''} ${u.team_names || ''} ${u.managed_countries || ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [users, userSearch, userRoleFilter]);
+
+  const userColumns = useMemo<ColumnDef<any, any>[]>(
+    () => [
+      {
+        id: 'full_name',
+        accessorKey: 'full_name',
+        header: 'User',
+        cell: ({ row }) => (
+          <div>
+            <div className="font-bold text-ink">
+              {row.original.full_name}{' '}
+              {!row.original.is_active ? <StatusChip label="Inactive" tone="danger" /> : null}
+            </div>
+            <div className="text-[11px] text-muted">{row.original.email}</div>
+          </div>
+        ),
+      },
+      {
+        id: 'role',
+        accessorKey: 'role',
+        header: 'Role',
+        cell: ({ getValue }) => <StatusChip label={String(getValue() || 'REP')} tone="brand" />,
+      },
+      {
+        id: 'erp_company_id',
+        accessorKey: 'erp_company_id',
+        header: 'Division',
+        cell: ({ getValue }) => {
+          const v = getValue();
+          return (
+            <StatusChip
+              label={v === null ? 'Both' : v === 7 ? 'Earthfoam (Retail)' : 'Earthfoam (Export)'}
+              tone="neutral"
+            />
+          );
+        },
+      },
+      {
+        id: 'team_names',
+        accessorKey: 'team_names',
+        header: 'Teams',
+        cell: ({ getValue }) => getValue() || '—',
+      },
+      {
+        id: 'managed_countries',
+        accessorKey: 'managed_countries',
+        header: 'Managed Countries',
+        cell: ({ getValue }) => getValue() || '—',
+      },
+    ],
+    [],
+  );
+
+  const { data: teamMembers = [] } = useQuery({
+    queryKey: ['team-members', membersTeam?.id],
+    enabled: Boolean(membersTeam?.id),
+    queryFn: async () => (await api.get(`/teams/${membersTeam.id}/members`)).data,
+  });
+
+  const { data: erpStatus } = useQuery({
+    queryKey: ['erp-bridge-status'],
+    enabled: isAdmin,
+    queryFn: async () => (await api.get('/erp-bridge/status')).data,
+  });
+
+  const { data: mailAccounts = [] } = useQuery({
+    queryKey: ['my-mail-accounts'],
+    queryFn: async () => (await api.get('/mail-accounts/me')).data,
+  });
+
+  const handleInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await api.post('/users', {
+        ...inviteForm,
+        team_ids: inviteForm.team_ids.map(Number),
+        erp_company_id:
+          inviteForm.role === 'SUPER_ADMIN' && inviteForm.erp_company_id === ''
+            ? null
+            : Number(inviteForm.erp_company_id),
+      });
+      setInviteOpen(false);
+      qc.invalidateQueries({ queryKey: ['crm-users'] });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editUser) return;
+    setSaving(true);
+    try {
+      await api.patch(`/users/${editUser.id}`, {
+        full_name: editUser.full_name,
+        role: editUser.role,
+        erp_company_id:
+          editUser.role === 'SUPER_ADMIN' && editUser.erp_company_id === ''
+            ? null
+            : Number(editUser.erp_company_id),
+        managed_regions: editUser.managed_regions,
+        managed_countries: editUser.managed_countries,
+        is_active: editUser.is_active,
+        team_ids: (editUser.team_ids_arr || []).map(Number),
+      });
+      setEditUser(null);
+      qc.invalidateQueries({ queryKey: ['crm-users'] });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveTeam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!teamModal) return;
+    setSaving(true);
+    try {
+      if (teamModal.id) {
+        await api.patch(`/teams/${teamModal.id}`, teamModal);
+      } else {
+        await api.post('/teams', teamModal);
+      }
+      setTeamModal(null);
+      qc.invalidateQueries({ queryKey: ['crm-teams'] });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteTeam = async (team: any) => {
+    if (!window.confirm(`Soft-delete team "${team.name}"?`)) return;
+    await api.delete(`/teams/${team.id}`);
+    qc.invalidateQueries({ queryKey: ['crm-teams'] });
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div>
+          <h1 className="text-lg font-extrabold text-ink">Settings</h1>
+          <p className="text-[11px] text-muted">
+            Manage users, teams, email sync, signatures, and ERP customer sync
+          </p>
+        </div>
+        {isAdmin && activeTab === 'users' ? (
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="outlined"
+              size="sm"
+              onClick={() => setTeamModal({ name: '', erp_company_id: 3, region: '' })}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              New Team
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => setInviteOpen(true)}>
+              <UserPlus className="w-3.5 h-3.5" />
+              Invite User
+            </Button>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Settings Tabs */}
+      <div className="flex items-center gap-1.5 flex-wrap border-b border-border-subtle pb-2">
+        {[
+          { id: 'users', label: 'Users & Teams', show: true },
+          { id: 'email', label: 'Email & Signature', show: true },
+          { id: 'erp', label: 'ERP Sync', show: isAdmin },
+        ]
+          .filter((t) => t.show)
+          .map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id as 'users' | 'email' | 'erp')}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                activeTab === t.id
+                  ? 'bg-brand-solid text-white'
+                  : 'bg-white border border-border text-muted hover:text-ink'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+      </div>
+
+      {activeTab === 'erp' && isAdmin ? (
+        <Card
+          title="Earthfoam ERP Sync"
+          subtitle="Keep Current and Sample customers in sync between Earthfoam ERP and CRM"
+          headerAction={
+            <Button
+              variant="primary"
+              size="sm"
+              loading={erpSyncing}
+              onClick={async () => {
+                setErpSyncing(true);
+                setErpSyncMsg('');
+                try {
+                  const res = await api.post('/companies/sync-erp', {
+                    division: division || undefined,
+                  });
+                  setErpSyncMsg(
+                    `ERP Sync complete: ${res.data.syncedNew} new, ${res.data.updatedExisting} updated, ${res.data.contactsAdded} contacts added.`,
+                  );
+                  qc.invalidateQueries({ queryKey: ['companies'] });
+                  qc.invalidateQueries({ queryKey: ['contacts'] });
+                  qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+                } catch (err: any) {
+                  setErpSyncMsg(err?.response?.data?.message || 'ERP Sync failed.');
+                } finally {
+                  setErpSyncing(false);
+                }
+              }}
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Sync Existing ERP Customers
+            </Button>
+          }
+        >
+          <div className="space-y-2.5 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="text-muted font-semibold">ERP Connection Status:</span>
+              <StatusChip
+                label={erpStatus?.apiKeyConfigured ? 'Connected' : 'Not Connected'}
+                tone={erpStatus?.apiKeyConfigured ? 'success' : 'warning'}
+              />
+            </div>
+            <p className="text-muted">
+              Syncs Current and Sample customers from Earthfoam (Export) &amp; Earthfoam (Retail)
+              into the CRM without duplicating existing companies or overwriting your CRM notes and
+              email threads. Promoting a prospect in CRM also automatically updates Earthfoam ERP.
+            </p>
+            {erpSyncMsg ? (
+              <div className="p-2.5 rounded-lg bg-[#DCFCE7] text-[#166534] font-semibold">
+                {erpSyncMsg}
+              </div>
+            ) : null}
+          </div>
+        </Card>
+      ) : null}
+
+      {activeTab === 'users' ? (
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+        <div className="lg:col-span-2">
+          <DataTable
+            screenKey="settings-users"
+            data={filteredUsers}
+            columns={userColumns}
+            loading={usersLoading}
+            onRowClick={
+              isAdmin
+                ? (u) =>
+                    setEditUser({
+                      ...u,
+                      erp_company_id: u.erp_company_id === null ? '' : String(u.erp_company_id),
+                      team_ids_arr: u.team_ids ? String(u.team_ids).split(',').filter(Boolean) : [],
+                    })
+                : undefined
+            }
+            toolbarExtra={
+              <>
+                <input
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Search users, email, teams..."
+                  className="h-7 rounded-full border border-border px-3 text-xs bg-surface-subtle focus:outline-none focus:border-brand w-48"
+                />
+                <SearchSelect
+                  size="sm"
+                  value={userRoleFilter}
+                  onChange={setUserRoleFilter}
+                  options={[
+                    { value: 'SUPER_ADMIN', label: 'Super Admin' },
+                    { value: 'DIVISION_ADMIN', label: 'Division Admin' },
+                    { value: 'MANAGER', label: 'Manager' },
+                    { value: 'REP', label: 'Sales Rep' },
+                  ]}
+                  placeholder="All Roles"
+                  className="w-36"
+                />
+              </>
+            }
+          />
+        </div>
+
+        <Card title="Teams">
+          <div className="space-y-2 text-xs">
+            {teams.map((t: any) => (
+              <div
+                key={t.id}
+                className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="font-bold text-ink truncate">{t.name}</div>
+                  <div className="text-muted">
+                    {t.erp_company_id === 7 ? 'Earthfoam (Retail)' : 'Earthfoam (Export)'} · {t.region || '—'} ·{' '}
+                    {t.member_count} members
+                  </div>
+                </div>
+                {isAdmin ? (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      onClick={() => setMembersTeam(t)}
+                      className="p-1 rounded hover:bg-white text-muted hover:text-ink"
+                      title="Manage members"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => setTeamModal({ ...t })}
+                      className="p-1 rounded hover:bg-white text-muted hover:text-ink"
+                      title="Edit team"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => handleDeleteTeam(t)}
+                      className="p-1 rounded hover:bg-[#FDE8E7] text-muted hover:text-[#B42318]"
+                      title="Soft delete team"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </Card>
+      </div>
+      ) : null}
+
+      {activeTab === 'email' ? (
+      <div className="space-y-3">
+      {/* Connected Mailboxes (Gmail & IceWarp IMAP) */}
+      <Card
+        title="Connected Mailboxes (Email Sync)"
+        subtitle="Connect Google Workspace (@earthfoam.com) or IceWarp IMAP (@earthfoam.lk)"
+        headerAction={
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="outlined"
+              size="sm"
+              onClick={async () => {
+                setMailMsg('');
+                const res = await api.get('/mail-accounts/gmail/connect');
+                if (res.data?.configured && res.data?.url) {
+                  window.location.href = res.data.url;
+                } else {
+                  setMailMsg(res.data?.message || 'Google OAuth not configured yet.');
+                }
+              }}
+            >
+              <Mail className="w-3.5 h-3.5" />
+              Connect Gmail
+            </Button>
+            <Button variant="tonal" size="sm" onClick={() => setImapOpen(true)}>
+              <Mail className="w-3.5 h-3.5" />
+              Connect IceWarp IMAP
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-2 text-xs">
+          {mailMsg ? (
+            <div className="p-2.5 rounded-lg bg-[#FEF3C7] text-[#92400E] font-semibold">
+              {mailMsg}
+            </div>
+          ) : null}
+          {mailAccounts.length === 0 ? (
+            <div className="text-muted py-2">No mailbox connected for your account yet.</div>
+          ) : (
+            mailAccounts.map((acc: any) => (
+              <div
+                key={acc.id}
+                className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2 flex-wrap"
+              >
+                <div>
+                  <div className="font-bold text-ink">
+                    {acc.email} <StatusChip label={acc.provider} tone="brand" className="ml-1" />
+                  </div>
+                  <div className="text-muted">
+                    Last synced: {formatDateTime(acc.last_synced_at, 'Never')}
+                    {acc.imap_host ? ` · ${acc.imap_host}:${acc.imap_port}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="outlined"
+                    size="sm"
+                    loading={syncingId === acc.id}
+                    onClick={async () => {
+                      setMailMsg('');
+                      setSyncingId(acc.id);
+                      try {
+                        const res = await api.post(`/mail-accounts/${acc.id}/sync-now`);
+                        setMailMsg(
+                          `Sync finished: checked=${res.data.checked}, inserted=${res.data.inserted}`,
+                        );
+                        qc.invalidateQueries({ queryKey: ['my-mail-accounts'] });
+                        qc.invalidateQueries({ queryKey: ['companies'] });
+                      } catch (err: any) {
+                        setMailMsg(err?.response?.data?.message || 'Sync failed.');
+                      } finally {
+                        setSyncingId(null);
+                      }
+                    }}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Sync Now
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    size="sm"
+                    onClick={async () => {
+                      await api.delete(`/mail-accounts/${acc.id}`);
+                      qc.invalidateQueries({ queryKey: ['my-mail-accounts'] });
+                    }}
+                  >
+                    <Unplug className="w-3.5 h-3.5" />
+                    Disconnect
+                  </Button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </Card>
+
+      {/* Personal Email Signature */}
+      <Card
+        title="My Email Signature"
+        subtitle="Fill in your details or format visually — no HTML knowledge needed"
+      >
+        <div className="space-y-3 text-xs">
+          {/* 1-Click Signature Builder */}
+          <div className="p-3 rounded-xl bg-surface-muted border border-border-subtle">
+            <div className="font-bold text-ink mb-2">Quick Signature Generator</div>
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+              <input
+                value={sigBuilder.signOff}
+                onChange={(e) => setSigBuilder({ ...sigBuilder, signOff: e.target.value })}
+                placeholder="Sign-off (e.g. Best regards,)"
+                className="h-8 rounded-lg border border-border px-2.5 bg-white"
+              />
+              <input
+                value={sigBuilder.name}
+                onChange={(e) => setSigBuilder({ ...sigBuilder, name: e.target.value })}
+                placeholder="Your Full Name"
+                className="h-8 rounded-lg border border-border px-2.5 bg-white"
+              />
+              <input
+                value={sigBuilder.title}
+                onChange={(e) => setSigBuilder({ ...sigBuilder, title: e.target.value })}
+                placeholder="Job Title (e.g. Sales Manager)"
+                className="h-8 rounded-lg border border-border px-2.5 bg-white"
+              />
+              <input
+                value={sigBuilder.phone}
+                onChange={(e) => setSigBuilder({ ...sigBuilder, phone: e.target.value })}
+                placeholder="Phone / WhatsApp"
+                className="h-8 rounded-lg border border-border px-2.5 bg-white"
+              />
+              <Button
+                type="button"
+                variant="tonal"
+                size="sm"
+                onClick={() => {
+                  const lines = [
+                    sigBuilder.signOff ? `<p>${sigBuilder.signOff}</p>` : '',
+                    `<p><strong>${sigBuilder.name || user?.full_name || ''}</strong>${
+                      sigBuilder.title ? `<br/>${sigBuilder.title}` : ''
+                    }<br/><span style="color:#9A3D1C;"><strong>Earthfoam</strong></span>${
+                      sigBuilder.phone ? ` · ${sigBuilder.phone}` : ''
+                    }${sigBuilder.website ? ` · ${sigBuilder.website}` : ''}</p>`,
+                  ]
+                    .filter(Boolean)
+                    .join('');
+                  setSignature(lines);
+                  setSigSaved(false);
+                }}
+              >
+                Generate Signature
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="space-y-2">
+              <RichTextEditor
+                value={signature}
+                onChange={(html) => {
+                  setSignature(html);
+                  setSigSaved(false);
+                }}
+                minHeight={120}
+                placeholder="Type and format your email signature visually..."
+              />
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={async () => {
+                    await api.put('/auth/me/signature', { signature_html: signature });
+                    setSigSaved(true);
+                  }}
+                >
+                  Save Signature
+                </Button>
+                {sigSaved ? <StatusChip label="Saved" tone="success" /> : null}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-surface-subtle border border-border-subtle">
+              <div className="text-muted font-semibold mb-1.5">Live Email Preview:</div>
+              <div dangerouslySetInnerHTML={{ __html: signature || '<em>No signature set</em>' }} />
+            </div>
+          </div>
+        </div>
+      </Card>
+      </div>
+      ) : null}
+
+      {/* Connect IceWarp IMAP Modal */}
+      <Modal
+        open={imapOpen}
+        onClose={() => setImapOpen(false)}
+        title="Connect IceWarp IMAP Mailbox (@earthfoam.lk)"
+        subtitle="Enter your @earthfoam.lk mailbox details to sync customer emails."
+        maxWidth="sm"
+        footer={
+          <>
+            <Button variant="outlined" onClick={() => setImapOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="imap-form" variant="primary" loading={saving}>
+              Save &amp; Connect
+            </Button>
+          </>
+        }
+      >
+        <form
+          id="imap-form"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSaving(true);
+            try {
+              await api.post('/mail-accounts/imap', {
+                ...imapForm,
+                imap_port: Number(imapForm.imap_port || 993),
+              });
+              setImapOpen(false);
+              setMailMsg('IceWarp IMAP mailbox connected.');
+              qc.invalidateQueries({ queryKey: ['my-mail-accounts'] });
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="space-y-2.5 text-xs"
+        >
+          <div>
+            <label className="font-bold text-ink block mb-1">Email *</label>
+            <input
+              type="email"
+              required
+              value={imapForm.email}
+              onChange={(e) => setImapForm({ ...imapForm, email: e.target.value })}
+              className="w-full h-8 rounded-lg border border-border px-2.5"
+            />
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <div className="col-span-2">
+              <label className="font-bold text-ink block mb-1">IMAP Host *</label>
+              <input
+                required
+                value={imapForm.imap_host}
+                onChange={(e) => setImapForm({ ...imapForm, imap_host: e.target.value })}
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+              />
+            </div>
+            <div>
+              <label className="font-bold text-ink block mb-1">Port</label>
+              <input
+                type="number"
+                value={imapForm.imap_port}
+                onChange={(e) => setImapForm({ ...imapForm, imap_port: e.target.value })}
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="font-bold text-ink block mb-1">Mailbox Password *</label>
+            <input
+              type="password"
+              required
+              value={imapForm.password}
+              onChange={(e) => setImapForm({ ...imapForm, password: e.target.value })}
+              className="w-full h-8 rounded-lg border border-border px-2.5"
+            />
+          </div>
+        </form>
+      </Modal>
+
+      {/* Team Create / Edit Modal */}
+      <Modal
+        open={Boolean(teamModal)}
+        onClose={() => setTeamModal(null)}
+        title={teamModal?.id ? 'Edit Team' : 'Create Team'}
+        footer={
+          <>
+            <Button variant="outlined" onClick={() => setTeamModal(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="team-form" variant="primary" loading={saving}>
+              Save Team
+            </Button>
+          </>
+        }
+      >
+        {teamModal ? (
+          <form id="team-form" onSubmit={handleSaveTeam} className="space-y-3 text-xs">
+            <div>
+              <label className="font-bold text-ink block mb-1">Team Name *</label>
+              <input
+                required
+                value={teamModal.name || ''}
+                onChange={(e) => setTeamModal({ ...teamModal, name: e.target.value })}
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="font-bold text-ink block mb-1">Division</label>
+                <select
+                  value={teamModal.erp_company_id ?? 3}
+                  onChange={(e) =>
+                    setTeamModal({ ...teamModal, erp_company_id: Number(e.target.value) })
+                  }
+                  className="w-full h-8 rounded-lg border border-border px-2 bg-white"
+                >
+                  <option value={3}>Earthfoam (Export)</option>
+                  <option value={7}>Earthfoam (Retail)</option>
+                </select>
+              </div>
+              <div>
+                <label className="font-bold text-ink block mb-1">Region</label>
+                <input
+                  value={teamModal.region || ''}
+                  onChange={(e) => setTeamModal({ ...teamModal, region: e.target.value })}
+                  placeholder="e.g. Northern America"
+                  className="w-full h-8 rounded-lg border border-border px-2.5"
+                />
+              </div>
+            </div>
+          </form>
+        ) : null}
+      </Modal>
+
+      {/* Team Members Modal */}
+      <Modal
+        open={Boolean(membersTeam)}
+        onClose={() => setMembersTeam(null)}
+        title={`Team Members — ${membersTeam?.name || ''}`}
+      >
+        <div className="space-y-3 text-xs">
+          <div className="flex gap-2">
+            <SearchSelect
+              value={addMemberUserId}
+              onChange={setAddMemberUserId}
+              options={users.map((u: any) => ({
+                value: String(u.id),
+                label: u.full_name,
+                sublabel: u.email,
+              }))}
+              placeholder="Select user to add..."
+              className="flex-1"
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!addMemberUserId}
+              onClick={async () => {
+                await api.post(`/teams/${membersTeam.id}/members`, {
+                  user_id: Number(addMemberUserId),
+                });
+                setAddMemberUserId('');
+                qc.invalidateQueries({ queryKey: ['team-members', membersTeam.id] });
+                qc.invalidateQueries({ queryKey: ['crm-teams'] });
+              }}
+            >
+              Add
+            </Button>
+          </div>
+          <div className="divide-y divide-border-subtle">
+            {teamMembers.map((m: any) => (
+              <div key={m.id} className="py-2 flex items-center justify-between">
+                <div>
+                  <div className="font-bold text-ink">{m.full_name}</div>
+                  <div className="text-muted">{m.email}</div>
+                </div>
+                <Button
+                  variant="outlined"
+                  size="sm"
+                  onClick={async () => {
+                    await api.delete(`/teams/${membersTeam.id}/members/${m.id}`);
+                    qc.invalidateQueries({ queryKey: ['team-members', membersTeam.id] });
+                    qc.invalidateQueries({ queryKey: ['crm-teams'] });
+                  }}
+                >
+                  Remove
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </Modal>
+
+      {/* Edit User Modal */}
+      <Modal
+        open={Boolean(editUser)}
+        onClose={() => setEditUser(null)}
+        title={`Edit User — ${editUser?.full_name || ''}`}
+        footer={
+          <>
+            <Button variant="outlined" onClick={() => setEditUser(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="edit-user-form" variant="primary" loading={saving}>
+              Save User
+            </Button>
+          </>
+        }
+      >
+        {editUser ? (
+          <form id="edit-user-form" onSubmit={handleSaveUser} className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="font-bold text-ink block mb-1">Full Name</label>
+                <input
+                  required
+                  value={editUser.full_name || ''}
+                  onChange={(e) => setEditUser({ ...editUser, full_name: e.target.value })}
+                  className="w-full h-8 rounded-lg border border-border px-2.5"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-ink block mb-1">Role</label>
+                <select
+                  value={editUser.role}
+                  onChange={(e) => setEditUser({ ...editUser, role: e.target.value })}
+                  className="w-full h-8 rounded-lg border border-border px-2 bg-white"
+                >
+                  <option value="REP">Sales Rep</option>
+                  <option value="MANAGER">Regional / Team Manager</option>
+                  <option value="DIVISION_ADMIN">Division Admin</option>
+                  <option value="SUPER_ADMIN">Super Admin</option>
+                </select>
+              </div>
+              <div>
+                <label className="font-bold text-ink block mb-1">Division</label>
+                <select
+                  value={editUser.erp_company_id ?? '3'}
+                  onChange={(e) => setEditUser({ ...editUser, erp_company_id: e.target.value })}
+                  className="w-full h-8 rounded-lg border border-border px-2 bg-white"
+                >
+                  <option value="3">Earthfoam (Export)</option>
+                  <option value="7">Earthfoam (Retail)</option>
+                  <option value="">Both (Super Admin)</option>
+                </select>
+              </div>
+              <div className="flex items-end pb-1">
+                <label className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editUser.is_active)}
+                    onChange={(e) => setEditUser({ ...editUser, is_active: e.target.checked })}
+                  />
+                  Active Account
+                </label>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="font-bold text-ink block mb-1">Teams (multi-select)</label>
+                <MultiSearchSelect
+                  values={editUser.team_ids_arr || []}
+                  onChange={(vals) => setEditUser({ ...editUser, team_ids_arr: vals })}
+                  options={teamOptions}
+                  placeholder="Assign one or more teams..."
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="font-bold text-ink block mb-1">
+                  Managed Countries (comma-separated)
+                </label>
+                <input
+                  value={editUser.managed_countries || ''}
+                  onChange={(e) => setEditUser({ ...editUser, managed_countries: e.target.value })}
+                  placeholder="e.g. United States, Canada"
+                  className="w-full h-8 rounded-lg border border-border px-2.5"
+                />
+              </div>
+            </div>
+          </form>
+        ) : null}
+      </Modal>
+
+      {/* Invite User Modal */}
+      <Modal
+        open={inviteOpen}
+        onClose={() => setInviteOpen(false)}
+        title="Invite CRM User"
+        footer={
+          <>
+            <Button variant="outlined" onClick={() => setInviteOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="invite-user-form" variant="primary" loading={saving}>
+              Create User
+            </Button>
+          </>
+        }
+      >
+        <form id="invite-user-form" onSubmit={handleInvite} className="space-y-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="font-bold text-ink block mb-1">Full Name *</label>
+              <input
+                required
+                value={inviteForm.full_name}
+                onChange={(e) => setInviteForm({ ...inviteForm, full_name: e.target.value })}
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+              />
+            </div>
+            <div>
+              <label className="font-bold text-ink block mb-1">Email *</label>
+              <input
+                type="email"
+                required
+                value={inviteForm.email}
+                onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })}
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+                placeholder="name@earthfoam.com or .lk"
+              />
+            </div>
+            <div>
+              <label className="font-bold text-ink block mb-1">Division</label>
+              <select
+                value={inviteForm.erp_company_id}
+                onChange={(e) => setInviteForm({ ...inviteForm, erp_company_id: e.target.value })}
+                className="w-full h-8 rounded-lg border border-border px-2 bg-white"
+              >
+                <option value="3">Earthfoam (Export)</option>
+                <option value="7">Earthfoam (Retail)</option>
+                <option value="">Both Divisions (Super Admin)</option>
+              </select>
+            </div>
+            <div>
+              <label className="font-bold text-ink block mb-1">Role</label>
+              <select
+                value={inviteForm.role}
+                onChange={(e) => setInviteForm({ ...inviteForm, role: e.target.value })}
+                className="w-full h-8 rounded-lg border border-border px-2 bg-white"
+              >
+                <option value="REP">Sales Rep</option>
+                <option value="MANAGER">Regional / Team Manager</option>
+                <option value="DIVISION_ADMIN">Division Admin</option>
+                <option value="SUPER_ADMIN">Super Admin</option>
+              </select>
+            </div>
+            <div>
+              <label className="font-bold text-ink block mb-1">Login Method</label>
+              <select
+                value={inviteForm.auth_provider}
+                onChange={(e) => setInviteForm({ ...inviteForm, auth_provider: e.target.value })}
+                className="w-full h-8 rounded-lg border border-border px-2 bg-white"
+              >
+                <option value="GOOGLE">Google Workspace (@earthfoam.com)</option>
+                <option value="PASSWORD">Email + Password (@earthfoam.lk)</option>
+                <option value="BOTH">Both</option>
+              </select>
+            </div>
+            <div>
+              <label className="font-bold text-ink block mb-1">Password (if Password/Both)</label>
+              <input
+                type="password"
+                value={inviteForm.password}
+                onChange={(e) => setInviteForm({ ...inviteForm, password: e.target.value })}
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="font-bold text-ink block mb-1">Teams (multi-select)</label>
+              <MultiSearchSelect
+                values={inviteForm.team_ids}
+                onChange={(vals) => setInviteForm({ ...inviteForm, team_ids: vals })}
+                options={teamOptions}
+                placeholder="Assign one or more teams..."
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="font-bold text-ink block mb-1">
+                Managed Countries (for Regional Manager, comma-separated)
+              </label>
+              <input
+                value={inviteForm.managed_countries}
+                onChange={(e) =>
+                  setInviteForm({ ...inviteForm, managed_countries: e.target.value })
+                }
+                placeholder="e.g. United States, Canada"
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+              />
+            </div>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};

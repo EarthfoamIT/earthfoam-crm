@@ -1,0 +1,94 @@
+import {
+  CanActivate,
+  ExecutionContext,
+  ForbiddenException,
+  Injectable,
+  SetMetadata,
+  UnauthorizedException,
+  createParamDecorator,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Reflector } from '@nestjs/core';
+import jwt from 'jsonwebtoken';
+import { DbService } from '../db/db.service';
+import { CrmAuthUser } from '../common/visibility.util';
+
+export const ROLES_KEY = 'crm_roles';
+export const Roles = (...roles: CrmAuthUser['role'][]) => SetMetadata(ROLES_KEY, roles);
+
+export const CurrentUser = createParamDecorator(
+  (_data: unknown, ctx: ExecutionContext): CrmAuthUser => {
+    const req = ctx.switchToHttp().getRequest();
+    return req.user;
+  },
+);
+
+@Injectable()
+export class JwtAuthGuard implements CanActivate {
+  constructor(
+    private readonly config: ConfigService,
+    private readonly db: DbService,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest();
+    const authHeader = String(req.headers['authorization'] || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) throw new UnauthorizedException('Missing bearer token.');
+
+    let payload: any;
+    try {
+      payload = jwt.verify(token, this.config.get<string>('JWT_SECRET', 'dev_secret'));
+    } catch {
+      throw new UnauthorizedException('Invalid or expired token.');
+    }
+
+    const users = await this.db.query<any[]>(
+      `SELECT id, email, full_name, role, erp_company_id, erp_user_id, managed_regions, managed_countries, is_active
+       FROM crm_users WHERE id = ? LIMIT 1`,
+      [payload.sub],
+    );
+    const user = users?.[0];
+    if (!user || !user.is_active) {
+      throw new UnauthorizedException('User account is inactive or not found.');
+    }
+
+    const teams = await this.db.query<any[]>(
+      `SELECT team_id FROM crm_team_members WHERE user_id = ?`,
+      [user.id],
+    );
+
+    req.user = {
+      id: Number(user.id),
+      email: user.email,
+      full_name: user.full_name,
+      role: user.role,
+      erp_company_id: user.erp_company_id !== null ? Number(user.erp_company_id) : null,
+      erp_user_id: user.erp_user_id !== null ? Number(user.erp_user_id) : null,
+      managed_regions: user.managed_regions || null,
+      managed_countries: user.managed_countries || null,
+      teamIds: teams.map((t) => Number(t.team_id)),
+    } as CrmAuthUser;
+
+    return true;
+  }
+}
+
+@Injectable()
+export class RolesGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector) {}
+
+  canActivate(context: ExecutionContext): boolean {
+    const required = this.reflector.getAllAndOverride<CrmAuthUser['role'][]>(ROLES_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (!required || required.length === 0) return true;
+    const req = context.switchToHttp().getRequest();
+    const user: CrmAuthUser | undefined = req.user;
+    if (!user || !required.includes(user.role)) {
+      throw new ForbiddenException('Insufficient CRM permissions.');
+    }
+    return true;
+  }
+}

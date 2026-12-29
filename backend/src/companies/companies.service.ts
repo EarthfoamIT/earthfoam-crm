@@ -1,0 +1,869 @@
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import ExcelJS from 'exceljs';
+import { DbService } from '../db/db.service';
+import { ErpBridgeService } from '../erp-bridge/erp-bridge.service';
+import {
+  CrmAuthUser,
+  buildCompanyVisibilityWhere,
+  normalizeCompanyName,
+  sanitizeEmailDomains,
+  splitCsv,
+} from '../common/visibility.util';
+
+@Injectable()
+export class CompaniesService {
+  constructor(
+    private readonly db: DbService,
+    private readonly erpBridge: ErpBridgeService,
+  ) {}
+
+  async list(user: CrmAuthUser, query: Record<string, string>) {
+    const requestedDiv = query.division ? Number(query.division) : null;
+    const vis = buildCompanyVisibilityWhere(user, 'c', requestedDiv);
+    const clauses = [vis.sql];
+    const params = [...vis.params];
+
+    if (query.search) {
+      const q = `%${query.search.trim()}%`;
+      clauses.push(`(c.name LIKE ? OR c.city LIKE ? OR c.country LIKE ? OR c.erp_customer_code LIKE ?)`);
+      params.push(q, q, q, q);
+    }
+
+    const regions = splitCsv(query.region);
+    if (regions.length > 0) {
+      clauses.push(`c.region IN (${regions.map(() => '?').join(',')})`);
+      params.push(...regions);
+    }
+
+    const countries = splitCsv(query.country);
+    if (countries.length > 0) {
+      clauses.push(`c.country IN (${countries.map(() => '?').join(',')})`);
+      params.push(...countries);
+    }
+
+    const types = splitCsv(query.customerType);
+    if (types.length > 0) {
+      clauses.push(`c.customer_type IN (${types.map(() => '?').join(',')})`);
+      params.push(...types);
+    }
+
+    if (query.salesPersonId) {
+      clauses.push(`c.sales_person_id = ?`);
+      params.push(Number(query.salesPersonId));
+    }
+
+    const sql = `
+      SELECT
+        c.*,
+        sp.full_name AS sales_person_name,
+        ah.full_name AS account_holder_name,
+        t.name AS team_name,
+        (SELECT COUNT(*) FROM crm_contacts ct WHERE ct.company_id = c.id AND ct.deleted_at IS NULL) AS contact_count,
+        (SELECT COUNT(*) FROM crm_opportunities op WHERE op.company_id = c.id AND op.deleted_at IS NULL AND op.status = 'OPEN') AS open_opp_count,
+        (SELECT COALESCE(SUM(op.amount_usd), 0) FROM crm_opportunities op WHERE op.company_id = c.id AND op.deleted_at IS NULL AND op.status = 'OPEN') AS open_opp_usd,
+        NULLIF(GREATEST(
+          COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id), '1970-01-01 00:00:00'),
+          COALESCE((SELECT MAX(a.created_at) FROM crm_activities a WHERE a.company_id = c.id), '1970-01-01 00:00:00')
+        ), '1970-01-01 00:00:00') AS last_interacted_at,
+        ((SELECT COUNT(*) FROM crm_emails e WHERE e.company_id = c.id) +
+         (SELECT COUNT(*) FROM crm_activities a WHERE a.company_id = c.id)) AS interaction_count,
+        ((SELECT COUNT(DISTINCT DATE(e.sent_at)) FROM crm_emails e WHERE e.company_id = c.id) +
+         (SELECT COUNT(DISTINCT DATE(a.created_at)) FROM crm_activities a WHERE a.company_id = c.id
+          AND NOT EXISTS (SELECT 1 FROM crm_emails e2 WHERE e2.company_id = c.id AND DATE(e2.sent_at) = DATE(a.created_at)))) AS interactive_days
+      FROM crm_companies c
+      LEFT JOIN crm_users sp ON sp.id = c.sales_person_id
+      LEFT JOIN crm_users ah ON ah.id = c.account_holder_id
+      LEFT JOIN crm_teams t ON t.id = c.team_id
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY c.updated_at DESC, c.id DESC
+      LIMIT 5000
+    `;
+
+    const rows = await this.db.query<any[]>(sql, params);
+    const nowMs = Date.now();
+    return rows.map((r) => ({
+      ...r,
+      inactive_days: r.last_interacted_at
+        ? Math.max(0, Math.floor((nowMs - new Date(r.last_interacted_at).getTime()) / 86_400_000))
+        : null,
+    }));
+  }
+
+  async getOne(user: CrmAuthUser, id: number) {
+    const vis = buildCompanyVisibilityWhere(user, 'c', null);
+    const rows = await this.db.query<any[]>(
+      `SELECT c.*, sp.full_name AS sales_person_name, ah.full_name AS account_holder_name, t.name AS team_name
+       FROM crm_companies c
+       LEFT JOIN crm_users sp ON sp.id = c.sales_person_id
+       LEFT JOIN crm_users ah ON ah.id = c.account_holder_id
+       LEFT JOIN crm_teams t ON t.id = c.team_id
+       WHERE c.id = ? AND ${vis.sql}
+       LIMIT 1`,
+      [id, ...vis.params],
+    );
+    const company = rows?.[0];
+    if (!company) throw new NotFoundException('Company not found or access denied.');
+
+    const [contacts, opportunities, activities, access, emails] = await Promise.all([
+      this.db.query(
+        `SELECT * FROM crm_contacts WHERE company_id = ? AND deleted_at IS NULL ORDER BY id ASC`,
+        [id],
+      ),
+      this.db.query(
+        `SELECT o.*, s.stage_name, u.full_name AS owner_name
+         FROM crm_opportunities o
+         LEFT JOIN crm_pipeline_stages s ON s.id = o.stage_id
+         LEFT JOIN crm_users u ON u.id = o.owner_id
+         WHERE o.company_id = ? AND o.deleted_at IS NULL
+         ORDER BY o.created_at DESC`,
+        [id],
+      ),
+      this.db.query(
+        `SELECT a.*, u.full_name AS created_by_name
+         FROM crm_activities a
+         LEFT JOIN crm_users u ON u.id = a.created_by
+         WHERE a.company_id = ?
+         ORDER BY a.created_at DESC
+         LIMIT 50`,
+        [id],
+      ),
+      this.db.query(
+        `SELECT ca.*, t.name AS team_name, u.full_name AS user_name
+         FROM crm_company_access ca
+         LEFT JOIN crm_teams t ON t.id = ca.team_id
+         LEFT JOIN crm_users u ON u.id = ca.user_id
+         WHERE ca.company_id = ?`,
+        [id],
+      ),
+      this.db.query<any[]>(
+        `SELECT
+           e.*,
+           u.id AS rep_user_id,
+           u.full_name AS rep_name,
+           ct.full_name AS contact_name,
+           ct.title AS contact_title
+         FROM crm_emails e
+         LEFT JOIN crm_mail_accounts ma ON ma.id = e.mail_account_id
+         LEFT JOIN crm_users u ON u.id = ma.user_id
+         LEFT JOIN crm_contacts ct ON ct.id = e.contact_id
+         WHERE e.company_id = ?
+         ORDER BY e.sent_at DESC`,
+        [id],
+      ),
+    ]);
+
+    let attachmentsByEmail = new Map<number, any[]>();
+    if (emails.length > 0) {
+      const emailIds = emails.map((e) => Number(e.id));
+      const atts = await this.db.query<any[]>(
+        `SELECT * FROM crm_email_attachments WHERE email_id IN (${emailIds.map(() => '?').join(',')})`,
+        emailIds,
+      );
+      for (const att of atts) {
+        const eid = Number(att.email_id);
+        if (!attachmentsByEmail.has(eid)) attachmentsByEmail.set(eid, []);
+        attachmentsByEmail.get(eid)!.push(att);
+      }
+    }
+
+    const enrichedEmails = emails.map((e) => ({
+      ...e,
+      attachments: attachmentsByEmail.get(Number(e.id)) || [],
+    }));
+
+    return { company, contacts, opportunities, activities, access, emails: enrichedEmails };
+  }
+
+  async listEmails(user: CrmAuthUser, query: Record<string, string>) {
+    const requestedDiv = query.division ? Number(query.division) : null;
+    const vis = buildCompanyVisibilityWhere(user, 'c', requestedDiv);
+    const clauses = [vis.sql, 'e.company_id IS NOT NULL'];
+    const params: any[] = [...vis.params];
+
+    if (query.companyId) {
+      clauses.push('e.company_id = ?');
+      params.push(Number(query.companyId));
+    }
+    if (query.repId) {
+      clauses.push('ma.user_id = ?');
+      params.push(Number(query.repId));
+    }
+    if (query.onlyPinned === 'true') {
+      clauses.push('e.is_pinned = 1');
+    }
+    if (query.onlyAttachments === 'true') {
+      clauses.push('e.has_attachments = 1');
+    }
+    if (query.search) {
+      const q = `%${query.search.trim()}%`;
+      clauses.push(
+        '(e.subject LIKE ? OR e.snippet LIKE ? OR e.body_text LIKE ? OR c.name LIKE ? OR e.from_email LIKE ?)',
+      );
+      params.push(q, q, q, q, q);
+    }
+
+    const emails = await this.db.query<any[]>(
+      `SELECT
+         e.*,
+         c.name AS company_name,
+         c.country AS company_country,
+         u.id AS rep_user_id,
+         u.full_name AS rep_name,
+         ct.full_name AS contact_name,
+         ct.title AS contact_title
+       FROM crm_emails e
+       INNER JOIN crm_companies c ON c.id = e.company_id
+       LEFT JOIN crm_mail_accounts ma ON ma.id = e.mail_account_id
+       LEFT JOIN crm_users u ON u.id = ma.user_id
+       LEFT JOIN crm_contacts ct ON ct.id = e.contact_id
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY e.sent_at DESC
+       LIMIT 500`,
+      params,
+    );
+
+    const attachmentsByEmail = new Map<number, any[]>();
+    if (emails.length > 0) {
+      const emailIds = emails.map((e) => Number(e.id));
+      const atts = await this.db.query<any[]>(
+        `SELECT * FROM crm_email_attachments WHERE email_id IN (${emailIds.map(() => '?').join(',')})`,
+        emailIds,
+      );
+      for (const att of atts) {
+        const eid = Number(att.email_id);
+        if (!attachmentsByEmail.has(eid)) attachmentsByEmail.set(eid, []);
+        attachmentsByEmail.get(eid)!.push(att);
+      }
+    }
+
+    return emails.map((e) => ({
+      ...e,
+      attachments: attachmentsByEmail.get(Number(e.id)) || [],
+    }));
+  }
+
+  async create(user: CrmAuthUser, body: any) {
+    const name = String(body?.name || '').trim();
+    if (!name) throw new BadRequestException('Company name is required.');
+
+    const erpCompanyId =
+      user.role === 'SUPER_ADMIN'
+        ? Number(body?.erp_company_id || 3)
+        : (user.erp_company_id ?? 3);
+
+    const normalized = normalizeCompanyName(name);
+    const { valid: emailDomains, blocked } = sanitizeEmailDomains(body?.email_domains);
+    if (blocked.length > 0) {
+      throw new BadRequestException(
+        `Public or internal domains cannot be used as company domains: ${blocked.join(', ')}`,
+      );
+    }
+
+    const visibility = body?.visibility || 'TEAM';
+    if (
+      visibility === 'TEAM' &&
+      (!body?.shared_team_ids || body.shared_team_ids.length === 0) &&
+      (!body?.shared_user_ids || body.shared_user_ids.length === 0) &&
+      user.teamIds.length === 0
+    ) {
+      throw new BadRequestException('Teams & People visibility requires at least one team or person.');
+    }
+
+    let country = body?.country ? String(body.country).trim() : null;
+    let region = body?.region ? String(body.region).trim() : null;
+    let subregion = body?.subregion ? String(body.subregion).trim() : null;
+
+    if (country && (!region || !subregion)) {
+      const geo = await this.db.query<any[]>(
+        `SELECT country, region, subregion FROM crm_countries WHERE LOWER(country) = LOWER(?) LIMIT 1`,
+        [country],
+      );
+      if (geo?.[0]) {
+        country = geo[0].country;
+        region = geo[0].region;
+        subregion = geo[0].subregion;
+      }
+    }
+
+    const customerType = body?.customer_type || 'POTENTIAL';
+    const salesPersonId = body?.sales_person_id ? Number(body.sales_person_id) : user.id;
+    const accountHolderId = body?.account_holder_id ? Number(body.account_holder_id) : null;
+    const teamId = body?.team_id ? Number(body.team_id) : user.teamIds[0] || null;
+
+    return this.db.transaction(async (conn) => {
+      const [res]: any = await conn.execute(
+        `INSERT INTO crm_companies
+          (erp_company_id, name, normalized_name, customer_type, address, city, country, region, subregion,
+           website, email_domains, sales_person_id, account_holder_id, team_id, visibility, lead_source, notes, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          erpCompanyId,
+          name,
+          normalized,
+          customerType,
+          body?.address || null,
+          body?.city || null,
+          country,
+          region,
+          subregion,
+          body?.website || null,
+          emailDomains || null,
+          salesPersonId,
+          accountHolderId,
+          teamId,
+          visibility,
+          body?.lead_source || null,
+          body?.notes || null,
+          user.id,
+        ],
+      );
+      const companyId = Number(res.insertId);
+
+      for (const tid of body?.shared_team_ids || []) {
+        await conn.execute(
+          `INSERT IGNORE INTO crm_company_access (company_id, team_id) VALUES (?, ?)`,
+          [companyId, Number(tid)],
+        );
+      }
+      for (const uid of body?.shared_user_ids || []) {
+        await conn.execute(
+          `INSERT IGNORE INTO crm_company_access (company_id, user_id) VALUES (?, ?)`,
+          [companyId, Number(uid)],
+        );
+      }
+
+      // Optional primary contact on creation
+      if (body?.primary_contact?.full_name) {
+        const pc = body.primary_contact;
+        await conn.execute(
+          `INSERT INTO crm_contacts
+            (company_id, erp_company_id, full_name, title, role_tag, email, phone, country, region, owner_id, team_id, visibility)
+           VALUES (?, ?, ?, ?, 'PRIMARY', ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            companyId,
+            erpCompanyId,
+            String(pc.full_name).trim(),
+            pc.title || null,
+            pc.email ? String(pc.email).trim().toLowerCase() : null,
+            pc.phone || null,
+            country,
+            region,
+            salesPersonId,
+            teamId,
+            visibility,
+          ],
+        );
+      }
+
+      await conn.execute(
+        `INSERT INTO crm_activities (company_id, activity_type, subject, body, created_by)
+         VALUES (?, 'NOTE', 'Company Created', ?, ?)`,
+        [companyId, `Created as ${customerType}`, user.id],
+      );
+
+      return { id: companyId, name, customer_type: customerType };
+    });
+  }
+
+  async update(user: CrmAuthUser, id: number, body: any) {
+    await this.getOne(user, id);
+
+    const fields: string[] = [];
+    const params: any[] = [];
+
+    if (body.name !== undefined) {
+      const name = String(body.name).trim();
+      if (!name) throw new BadRequestException('Company name cannot be empty.');
+      fields.push('name = ?', 'normalized_name = ?');
+      params.push(name, normalizeCompanyName(name));
+    }
+    for (const col of [
+      'customer_type',
+      'address',
+      'city',
+      'country',
+      'region',
+      'subregion',
+      'website',
+      'visibility',
+      'lead_source',
+      'notes',
+    ]) {
+      if (body[col] !== undefined) {
+        fields.push(`${col} = ?`);
+        params.push(body[col] === '' ? null : body[col]);
+      }
+    }
+    if (body.email_domains !== undefined) {
+      const { valid, blocked } = sanitizeEmailDomains(body.email_domains);
+      if (blocked.length > 0) {
+        throw new BadRequestException(`Blocked domain(s): ${blocked.join(', ')}`);
+      }
+      fields.push('email_domains = ?');
+      params.push(valid || null);
+    }
+    for (const fk of ['sales_person_id', 'account_holder_id', 'team_id']) {
+      if (body[fk] !== undefined) {
+        fields.push(`${fk} = ?`);
+        params.push(body[fk] ? Number(body[fk]) : null);
+      }
+    }
+
+    if (fields.length > 0) {
+      params.push(id);
+      await this.db.execute(`UPDATE crm_companies SET ${fields.join(', ')} WHERE id = ?`, params);
+    }
+
+    if (Array.isArray(body.shared_team_ids) || Array.isArray(body.shared_user_ids)) {
+      await this.db.execute(`DELETE FROM crm_company_access WHERE company_id = ?`, [id]);
+      for (const tid of body.shared_team_ids || []) {
+        await this.db.execute(
+          `INSERT IGNORE INTO crm_company_access (company_id, team_id) VALUES (?, ?)`,
+          [id, Number(tid)],
+        );
+      }
+      for (const uid of body.shared_user_ids || []) {
+        await this.db.execute(
+          `INSERT IGNORE INTO crm_company_access (company_id, user_id) VALUES (?, ?)`,
+          [id, Number(uid)],
+        );
+      }
+    }
+
+    return this.getOne(user, id);
+  }
+
+  async softDelete(user: CrmAuthUser, id: number) {
+    await this.getOne(user, id);
+    await this.db.execute(`UPDATE crm_companies SET deleted_at = NOW() WHERE id = ?`, [id]);
+    return { ok: true, id };
+  }
+
+  async promote(user: CrmAuthUser, id: number, targetType: 'SAMPLE' | 'CURRENT') {
+    const { company, contacts } = await this.getOne(user, id);
+    if (!['SAMPLE', 'CURRENT'].includes(targetType)) {
+      throw new BadRequestException('Promotion target must be SAMPLE or CURRENT.');
+    }
+
+    const primaryContact = contacts?.[0];
+    const erpRes = await this.erpBridge.promoteCompany({
+      companyId: Number(company.erp_company_id || 3),
+      targetType,
+      erpCustomerId: company.erp_customer_id ? Number(company.erp_customer_id) : null,
+      name: company.name,
+      address: company.address || undefined,
+      city: company.city || undefined,
+      country: company.country || undefined,
+      region: company.region || undefined,
+      email: primaryContact?.email || undefined,
+      phone: primaryContact?.phone || undefined,
+      createdBy: user.full_name || user.email,
+    });
+
+    const col = targetType === 'SAMPLE' ? 'promoted_sample_at' : 'promoted_customer_at';
+
+    await this.db.execute(
+      `UPDATE crm_companies
+       SET customer_type = ?, erp_customer_id = ?, erp_customer_code = ?, ${col} = NOW()
+       WHERE id = ?`,
+      [targetType, erpRes.erpCustomerId, erpRes.erpCustomerCode || null, id],
+    );
+
+    await this.db.execute(
+      `INSERT INTO crm_activities (company_id, activity_type, subject, body, created_by)
+       VALUES (?, 'PROMOTION', ?, ?, ?)`,
+      [
+        id,
+        `Promoted to ${targetType}`,
+        `ERP Customer #${erpRes.erpCustomerId} (Code: ${erpRes.erpCustomerCode || '—'}, Co. ${company.erp_company_id})`,
+        user.id,
+      ],
+    );
+
+    return this.getOne(user, id);
+  }
+
+  async syncFromErp(user: CrmAuthUser, divisionInput?: number) {
+    const divisions =
+      user.role === 'SUPER_ADMIN'
+        ? divisionInput === 3 || divisionInput === 7
+          ? [divisionInput]
+          : [3, 7]
+        : [user.erp_company_id ?? 3];
+
+    let syncedNew = 0;
+    let updatedExisting = 0;
+    let contactsAdded = 0;
+
+    const countryRows = await this.db.query<any[]>(
+      `SELECT country, region, subregion FROM crm_countries`,
+    );
+    const geoMap = new Map(
+      countryRows.map((g) => [String(g.country).toLowerCase(), g]),
+    );
+
+    for (const div of divisions) {
+      const erpRows = await this.erpBridge.fetchErpCustomers(div);
+      for (const erp of erpRows) {
+        const name = String(erp.name || '').trim();
+        if (!name) continue;
+        const norm = normalizeCompanyName(name);
+        const erpId = Number(erp.id);
+        const cscode = erp.cscode ? String(erp.cscode).trim() : null;
+        const customerType = erp.custSup === 'C' ? 'CURRENT' : 'SAMPLE';
+
+        const existing = await this.db.query<any[]>(
+          `SELECT id, email_domains FROM crm_companies
+           WHERE erp_company_id = ? AND deleted_at IS NULL
+             AND (erp_customer_id = ? OR normalized_name = ?)
+           LIMIT 1`,
+          [div, erpId, norm],
+        );
+
+        const parsedEmails = Array.from(
+          new Set(
+            String(erp.email || '')
+              .split(/[;,\s]+/)
+              .map((s) => s.trim().toLowerCase())
+              .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)),
+          ),
+        );
+        const { valid: parsedDomains } = sanitizeEmailDomains(parsedEmails.join(','));
+
+        let companyId: number;
+        if (existing?.[0]) {
+          companyId = Number(existing[0].id);
+          const mergedDomains = Array.from(
+            new Set([...splitCsv(existing[0].email_domains), ...splitCsv(parsedDomains)]),
+          ).join(',');
+          await this.db.execute(
+            `UPDATE crm_companies
+             SET erp_customer_id = ?,
+                 erp_customer_code = COALESCE(?, erp_customer_code),
+                 customer_type = ?,
+                 email_domains = COALESCE(NULLIF(?, ''), email_domains)
+             WHERE id = ?`,
+            [erpId, cscode, customerType, mergedDomains, companyId],
+          );
+          updatedExisting++;
+        } else {
+          const rawCountry = erp.country ? String(erp.country).trim() : '';
+          const geo = rawCountry ? geoMap.get(rawCountry.toLowerCase()) : null;
+          const country = geo ? geo.country : rawCountry || null;
+          const region = geo ? geo.region : erp.region || null;
+          const subregion = geo ? geo.subregion : null;
+          const fullAddr = [erp.add1, erp.add2, erp.add3]
+            .map((x) => (x ? String(x).trim() : ''))
+            .filter(Boolean)
+            .join(', ');
+
+          const res = await this.db.execute(
+            `INSERT INTO crm_companies
+              (erp_company_id, erp_customer_id, erp_customer_code, name, normalized_name, customer_type,
+               address, city, country, region, subregion, email_domains, visibility, lead_source, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ALL', 'ERP Sync', ?)`,
+            [
+              div,
+              erpId,
+              cscode,
+              name,
+              norm,
+              customerType,
+              fullAddr || null,
+              erp.city || null,
+              country,
+              region,
+              subregion,
+              parsedDomains || null,
+              user.id,
+            ],
+          );
+          companyId = Number(res.insertId);
+          syncedNew++;
+        }
+
+        const inferRole = (email: string, idx: number) => {
+          const local = email.split('@')[0] || '';
+          if (idx === 0) return 'PRIMARY';
+          if (/account|finance|billing|pay/.test(local)) return 'FINANCE';
+          if (/purchas|procure|buy/.test(local)) return 'PURCHASING';
+          if (/logistic|ship|freight|import|export/.test(local)) return 'LOGISTICS';
+          if (/market|promo|brand/.test(local)) return 'MARKETING';
+          return 'OTHER';
+        };
+
+        for (let idx = 0; idx < parsedEmails.length; idx++) {
+          const em = parsedEmails[idx];
+          const dup = await this.db.query<any[]>(
+            `SELECT id FROM crm_contacts WHERE company_id = ? AND LOWER(email) = ? AND deleted_at IS NULL LIMIT 1`,
+            [companyId, em],
+          );
+          if (dup.length === 0) {
+            await this.db.execute(
+              `INSERT INTO crm_contacts
+                (company_id, erp_company_id, full_name, role_tag, email, phone, country, visibility)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'ALL')`,
+              [
+                companyId,
+                div,
+                name.slice(0, 200),
+                inferRole(em, idx),
+                em,
+                (erp.tel || erp.mobile || '').slice(0, 60) || null,
+                erp.country || null,
+              ],
+            );
+            contactsAdded++;
+          }
+        }
+      }
+    }
+
+    return { divisions, syncedNew, updatedExisting, contactsAdded };
+  }
+
+  async togglePinEmail(user: CrmAuthUser, emailId: number) {
+    const rows = await this.db.query<any[]>(
+      `SELECT id, company_id, is_pinned FROM crm_emails WHERE id = ? LIMIT 1`,
+      [emailId],
+    );
+    const email = rows?.[0];
+    if (!email) throw new NotFoundException('Email not found.');
+    if (email.company_id) {
+      await this.getOne(user, Number(email.company_id));
+    }
+    const nextPinned = email.is_pinned ? 0 : 1;
+    await this.db.execute(`UPDATE crm_emails SET is_pinned = ? WHERE id = ?`, [nextPinned, emailId]);
+    return { id: emailId, is_pinned: nextPinned };
+  }
+
+  async getErpSamples(user: CrmAuthUser, id: number) {
+    const { company } = await this.getOne(user, id);
+    return this.erpBridge.getCompanyErpSnapshot(
+      Number(company.erp_company_id || 3),
+      company.erp_customer_id ? Number(company.erp_customer_id) : null,
+    );
+  }
+
+  async mergeCompanies(user: CrmAuthUser, sourceId: number, targetId: number) {
+    if (!sourceId || !targetId || sourceId === targetId) {
+      throw new BadRequestException('Select two different companies to merge.');
+    }
+    const { company: src } = await this.getOne(user, sourceId);
+    const { company: tgt } = await this.getOne(user, targetId);
+
+    const mergedDomains = Array.from(
+      new Set([...splitCsv(tgt.email_domains), ...splitCsv(src.email_domains)]),
+    ).join(',');
+
+    return this.db.transaction(async (conn) => {
+      await conn.execute(`UPDATE crm_contacts SET company_id = ? WHERE company_id = ?`, [
+        targetId,
+        sourceId,
+      ]);
+      await conn.execute(`UPDATE crm_opportunities SET company_id = ? WHERE company_id = ?`, [
+        targetId,
+        sourceId,
+      ]);
+      await conn.execute(`UPDATE crm_activities SET company_id = ? WHERE company_id = ?`, [
+        targetId,
+        sourceId,
+      ]);
+      await conn.execute(`UPDATE crm_emails SET company_id = ? WHERE company_id = ?`, [
+        targetId,
+        sourceId,
+      ]);
+      await conn.execute(`UPDATE crm_campaign_recipients SET company_id = ? WHERE company_id = ?`, [
+        targetId,
+        sourceId,
+      ]);
+      await conn.execute(
+        `INSERT IGNORE INTO crm_company_access (company_id, team_id, user_id)
+         SELECT ?, team_id, user_id FROM crm_company_access WHERE company_id = ?`,
+        [targetId, sourceId],
+      );
+
+      await conn.execute(
+        `UPDATE crm_companies
+         SET deleted_at = NOW(), erp_customer_id = NULL, erp_customer_code = NULL
+         WHERE id = ?`,
+        [sourceId],
+      );
+      await conn.execute(
+        `UPDATE crm_companies
+         SET email_domains = ?,
+             erp_customer_id = COALESCE(erp_customer_id, ?),
+             erp_customer_code = COALESCE(erp_customer_code, ?)
+         WHERE id = ?`,
+        [mergedDomains || null, src.erp_customer_id, src.erp_customer_code, targetId],
+      );
+
+      await conn.execute(
+        `INSERT INTO crm_activities (company_id, activity_type, subject, body, created_by)
+         VALUES (?, 'NOTE', 'Merged Duplicate Company', ?, ?)`,
+        [targetId, `Merged "${src.name}" (#${sourceId}) into "${tgt.name}" (#${targetId}).`, user.id],
+      );
+
+      return this.getOne(user, targetId);
+    });
+  }
+
+  async importExcel(user: CrmAuthUser, buffer: Buffer, divisionInput?: number) {
+    const erpCompanyId =
+      user.role === 'SUPER_ADMIN'
+        ? Number(divisionInput || 3)
+        : (user.erp_company_id ?? 3);
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buffer as any);
+    const sheet = wb.worksheets[0];
+    if (!sheet) throw new BadRequestException('Workbook has no sheets.');
+
+    const cellText = (val: any): string => {
+      if (val === null || val === undefined) return '';
+      if (typeof val === 'object') {
+        if (val.text) return String(val.text).trim();
+        if (val.hyperlink) return String(val.text || val.hyperlink).replace(/^mailto:/i, '').trim();
+        if (Array.isArray(val.richText)) return val.richText.map((r: any) => r.text).join('').trim();
+      }
+      return String(val).replace(/^'+/, '').trim();
+    };
+
+    const mapType = (raw: string) => {
+      const s = raw.toLowerCase();
+      if (s.includes('current')) return 'CURRENT';
+      if (s.includes('sample')) return 'SAMPLE';
+      if (s.includes('inactive')) return 'INACTIVE';
+      if (s.includes('no longer')) return 'CLOSED';
+      return 'POTENTIAL';
+    };
+
+    const users = await this.db.query<any[]>(`SELECT id, full_name FROM crm_users`);
+    const userByName = new Map(users.map((u) => [String(u.full_name).toLowerCase(), Number(u.id)]));
+
+    const contactGroups = [
+      [7, 8, 9, 10],
+      [11, 12, 13, 14],
+      [15, 16, 17, 18],
+      [23, 24, 25, 26],
+      [27, 28, 29, 30],
+      [31, 32, 33, 34],
+      [35, 36, 37, 38],
+    ];
+
+    let imported = 0;
+    let enriched = 0;
+    let contactsAdded = 0;
+
+    for (let rowNum = 3; rowNum <= sheet.rowCount; rowNum++) {
+      const row = sheet.getRow(rowNum);
+      const companyName = cellText(row.getCell(3).value);
+      if (!companyName) continue;
+
+      const rawCustId = cellText(row.getCell(2).value);
+      const erpCustomerId = rawCustId && /^\d+$/.test(rawCustId) ? Number(rawCustId) : null;
+      const address = cellText(row.getCell(4).value) || null;
+      const city = cellText(row.getCell(5).value) || null;
+      const countryInput = cellText(row.getCell(6).value) || null;
+      const website = cellText(row.getCell(19).value) || null;
+      const customerType = mapType(cellText(row.getCell(20).value));
+      const salesPersonId = userByName.get(cellText(row.getCell(21).value).toLowerCase()) || user.id;
+      const accountHolderId = userByName.get(cellText(row.getCell(22).value).toLowerCase()) || null;
+      const norm = normalizeCompanyName(companyName);
+
+      let country = countryInput;
+      let region: string | null = null;
+      let subregion: string | null = null;
+      if (country) {
+        const geo = await this.db.query<any[]>(
+          `SELECT country, region, subregion FROM crm_countries WHERE LOWER(country) = LOWER(?) LIMIT 1`,
+          [country],
+        );
+        if (geo?.[0]) {
+          country = geo[0].country;
+          region = geo[0].region;
+          subregion = geo[0].subregion;
+        }
+      }
+
+      const existing = await this.db.query<any[]>(
+        `SELECT id FROM crm_companies
+         WHERE erp_company_id = ? AND deleted_at IS NULL
+           AND ((? IS NOT NULL AND erp_customer_id = ?) OR normalized_name = ?)
+         LIMIT 1`,
+        [erpCompanyId, erpCustomerId, erpCustomerId, norm],
+      );
+
+      let companyId: number;
+      if (existing?.[0]) {
+        companyId = Number(existing[0].id);
+        enriched++;
+      } else {
+        const { valid: domains } = sanitizeEmailDomains(website);
+        const res = await this.db.execute(
+          `INSERT INTO crm_companies
+            (erp_company_id, erp_customer_id, name, normalized_name, customer_type, address, city, country, region, subregion,
+             website, email_domains, sales_person_id, account_holder_id, visibility, lead_source, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TEAM', 'Excel Import', ?)`,
+          [
+            erpCompanyId,
+            erpCustomerId,
+            companyName,
+            norm,
+            customerType,
+            address,
+            city,
+            country,
+            region,
+            subregion,
+            website,
+            domains || null,
+            salesPersonId,
+            accountHolderId,
+            user.id,
+          ],
+        );
+        companyId = Number(res.insertId);
+        imported++;
+      }
+
+      for (let i = 0; i < contactGroups.length; i++) {
+        const [cName, cTitle, cEmail, cPhone] = contactGroups[i];
+        const fullName = cellText(row.getCell(cName).value);
+        const title = cellText(row.getCell(cTitle).value);
+        const email = cellText(row.getCell(cEmail).value).toLowerCase();
+        const phone = cellText(row.getCell(cPhone).value);
+        if (!fullName && !email && !phone) continue;
+
+        const dup = email
+          ? await this.db.query<any[]>(
+              `SELECT id FROM crm_contacts WHERE company_id = ? AND LOWER(email) = ? AND deleted_at IS NULL LIMIT 1`,
+              [companyId, email],
+            )
+          : [];
+        if (dup.length > 0) continue;
+
+        await this.db.execute(
+          `INSERT INTO crm_contacts
+            (company_id, erp_company_id, full_name, title, role_tag, email, phone, country, region, owner_id, visibility)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TEAM')`,
+          [
+            companyId,
+            erpCompanyId,
+            fullName || email || 'Contact',
+            title || null,
+            i === 0 ? 'PRIMARY' : 'OTHER',
+            email || null,
+            phone || null,
+            country,
+            region,
+            salesPersonId,
+          ],
+        );
+        contactsAdded++;
+      }
+    }
+
+    return { imported, enriched, contactsAdded };
+  }
+}

@@ -1,0 +1,438 @@
+import React, { useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
+import { BookmarkPlus, Download, Mail, Send, Trash2 } from 'lucide-react';
+import api from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
+import { Button, Card, Modal, MultiSearchSelect, RichTextEditor, StatusChip } from '@/components/ui';
+
+export const CampaignsPage: React.FC = () => {
+  const { division, user } = useAuth();
+  const qc = useQueryClient();
+  const [searchParams] = useSearchParams();
+
+  const splitParam = (k: string) =>
+    (searchParams.get(k) || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const [selectedRegions, setSelectedRegions] = useState<string[]>(() => splitParam('region'));
+  const [selectedCountries, setSelectedCountries] = useState<string[]>(() => splitParam('country'));
+  const [selectedTypes, setSelectedTypes] = useState<string[]>(() => splitParam('type'));
+  const [contactScope, setContactScope] = useState<'ALL' | 'PRIMARY_ONLY' | 'ROLES'>('ALL');
+  const [selectedRoles, setSelectedRoles] = useState<string[]>([]);
+  const [templateId, setTemplateId] = useState<number | null>(null);
+  const [subject, setSubject] = useState('');
+  const [bodyHtml, setBodyHtml] = useState(
+    '<p>Dear {{first_name}},</p><p>Warm greetings from Earthfoam!</p>',
+  );
+  const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [tplName, setTplName] = useState('');
+  const [tplCategory, setTplCategory] = useState('Product Launch');
+  const [sending, setSending] = useState(false);
+  const [sendMsg, setSendMsg] = useState('');
+
+  const { data: countries = [] } = useQuery({
+    queryKey: ['countries'],
+    queryFn: async () => (await api.get('/countries')).data,
+  });
+
+  const { data: templates = [] } = useQuery({
+    queryKey: ['campaign-templates'],
+    queryFn: async () => (await api.get('/campaigns/templates')).data,
+  });
+
+  const { data: history = [] } = useQuery({
+    queryKey: ['campaign-history'],
+    queryFn: async () => (await api.get('/campaigns')).data,
+  });
+
+  const regions = useMemo(
+    () => Array.from(new Set(countries.map((c: any) => c.region).filter(Boolean))) as string[],
+    [countries],
+  );
+
+  const regionParam = selectedRegions.join(',');
+  const countryParam = selectedCountries.join(',');
+  const typeParam = selectedTypes.join(',');
+  const roleParam = contactScope === 'ROLES' ? selectedRoles.join(',') : '';
+
+  const { data: preview, isLoading } = useQuery({
+    queryKey: ['campaign-preview', division, regionParam, countryParam, typeParam, contactScope, roleParam],
+    queryFn: async () =>
+      (
+        await api.post('/campaigns/preview', {
+          division,
+          region: regionParam,
+          country: countryParam,
+          customerType: typeParam,
+          contactScope,
+          roleTags: roleParam,
+        })
+      ).data,
+  });
+
+  const handleExport = async () => {
+    const res = await api.post(
+      '/campaigns/export-excel',
+      {
+        division,
+        region: regionParam,
+        country: countryParam,
+        customerType: typeParam,
+        contactScope,
+        roleTags: roleParam,
+      },
+      { responseType: 'blob' },
+    );
+    const url = URL.createObjectURL(res.data);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'Earthfoam_CRM_Email_List.xlsx';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleSendCampaign = async () => {
+    if (!subject.trim() || !(preview?.eligibleCount > 0)) return;
+    if (!window.confirm(`Send campaign "${subject}" to ${preview.eligibleCount} recipient(s)?`)) {
+      return;
+    }
+    setSending(true);
+    setSendMsg('');
+    try {
+      const res = await api.post('/campaigns/send', {
+        division,
+        region: regionParam,
+        country: countryParam,
+        customerType: typeParam,
+        contactScope,
+        roleTags: roleParam,
+        template_id: templateId,
+        name: subject.trim(),
+        subject: subject.trim(),
+        body_html: bodyHtml,
+      });
+      setSendMsg(`Campaign #${res.data.id} sent to ${res.data.sent_count} recipient(s).`);
+      qc.invalidateQueries({ queryKey: ['campaign-history'] });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div>
+          <h1 className="text-lg font-extrabold text-ink">Email Lists &amp; Group Campaigns</h1>
+          <p className="text-[11px] text-muted">
+            Filter by region, country, or customer type — export, save templates, or send group emails
+          </p>
+        </div>
+        <Button variant="outlined" size="sm" onClick={handleExport}>
+          <Download className="w-3.5 h-3.5" />
+          Export Filtered Excel
+        </Button>
+      </div>
+
+      {/* Audience Filter Bar */}
+      <Card title="1. Target Audience">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div>
+            <label className="font-bold text-ink block mb-1">Region (multi-select)</label>
+            <MultiSearchSelect
+              values={selectedRegions}
+              onChange={setSelectedRegions}
+              options={regions.map((r) => ({ value: r, label: r }))}
+              placeholder="All Regions"
+            />
+          </div>
+          <div>
+            <label className="font-bold text-ink block mb-1">Country (multi-select)</label>
+            <MultiSearchSelect
+              values={selectedCountries}
+              onChange={setSelectedCountries}
+              options={countries.map((c: any) => ({
+                value: c.country,
+                label: c.country,
+                sublabel: c.region,
+              }))}
+              placeholder="All Countries"
+            />
+          </div>
+          <div>
+            <label className="font-bold text-ink block mb-1">Customer Type (multi-select)</label>
+            <MultiSearchSelect
+              values={selectedTypes}
+              onChange={setSelectedTypes}
+              options={[
+                { value: 'POTENTIAL', label: 'Potential' },
+                { value: 'SAMPLE', label: 'Sample' },
+                { value: 'CURRENT', label: 'Current' },
+                { value: 'INACTIVE', label: 'Inactive' },
+                { value: 'CLOSED', label: 'Closed' },
+              ]}
+              placeholder="All Types"
+            />
+          </div>
+        </div>
+
+        <div className="mt-3 pt-2.5 border-t border-border-subtle flex items-center gap-2 flex-wrap text-xs">
+          <span className="font-bold text-ink">Contacts Per Company:</span>
+          {[
+            { id: 'ALL', label: 'All Active Contacts' },
+            { id: 'PRIMARY_ONLY', label: 'Primary Contact Only (1 per company)' },
+            { id: 'ROLES', label: 'Filter by Role' },
+          ].map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setContactScope(opt.id as 'ALL' | 'PRIMARY_ONLY' | 'ROLES')}
+              className={`px-3 py-1 rounded-full font-semibold transition-colors ${
+                contactScope === opt.id
+                  ? 'bg-brand-solid text-white'
+                  : 'bg-white border border-border text-muted hover:text-ink'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+          {contactScope === 'ROLES' ? (
+            <div className="w-64">
+              <MultiSearchSelect
+                values={selectedRoles}
+                onChange={setSelectedRoles}
+                options={[
+                  { value: 'PRIMARY', label: 'Primary' },
+                  { value: 'PURCHASING', label: 'Purchasing' },
+                  { value: 'MARKETING', label: 'Marketing' },
+                  { value: 'FINANCE', label: 'Finance' },
+                  { value: 'LOGISTICS', label: 'Logistics' },
+                  { value: 'OTHER', label: 'Other' },
+                ]}
+                placeholder="Select contact roles..."
+              />
+            </div>
+          ) : null}
+        </div>
+
+        <div className="mt-2.5 flex items-center gap-2 flex-wrap">
+          <StatusChip
+            label={
+              isLoading
+                ? 'Calculating...'
+                : `${preview?.eligibleCount || 0} eligible recipient(s)`
+            }
+            tone="success"
+          />
+          <StatusChip
+            label={`${preview?.excludedCount || 0} excluded (opt-out / bounced)`}
+            tone="neutral"
+          />
+        </div>
+      </Card>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <Card
+          title="2. Compose Styled Email"
+          headerAction={
+            <Button
+              variant="outlined"
+              size="sm"
+              onClick={() => {
+                setTplName(subject || '');
+                setSaveTplOpen(true);
+              }}
+            >
+              <BookmarkPlus className="w-3.5 h-3.5" />
+              Save as Template
+            </Button>
+          }
+        >
+          <div className="space-y-2.5 text-xs">
+            {templates.length > 0 ? (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-bold text-muted">Templates:</span>
+                {templates.map((tpl: any) => (
+                  <span
+                    key={tpl.id}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-muted border border-border-subtle"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTemplateId(tpl.id);
+                        setSubject(tpl.subject);
+                        setBodyHtml(tpl.body_html);
+                      }}
+                      className="font-semibold text-ink hover:text-brand-text"
+                    >
+                      {tpl.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.delete(`/campaigns/templates/${tpl.id}`);
+                        qc.invalidateQueries({ queryKey: ['campaign-templates'] });
+                      }}
+                      className="text-muted hover:text-[#B42318]"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+
+            {sendMsg ? (
+              <div className="p-2 rounded-lg bg-[#DCFCE7] text-[#166534] font-semibold">
+                {sendMsg}
+              </div>
+            ) : null}
+
+            <div>
+              <label className="font-bold text-ink block mb-1">Subject</label>
+              <input
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                placeholder="e.g. Happy Chinese New Year from Earthfoam!"
+                className="w-full h-8 rounded-lg border border-border px-3"
+              />
+            </div>
+            <div>
+              <label className="font-bold text-ink block mb-1">Email Body</label>
+              <RichTextEditor
+                value={bodyHtml}
+                onChange={setBodyHtml}
+                minHeight={160}
+                mergeTags={[
+                  { label: 'First Name', token: '{{first_name}}' },
+                  { label: 'Company Name', token: '{{company_name}}' },
+                ]}
+              />
+            </div>
+            <div className="p-2.5 rounded-lg bg-surface-subtle border border-border-subtle">
+              <div className="font-bold text-muted mb-1">Auto-appended Signature:</div>
+              <div
+                className="text-xs text-ink"
+                dangerouslySetInnerHTML={{
+                  __html: user?.signature_html || `<strong>${user?.full_name}</strong>`,
+                }}
+              />
+            </div>
+            <Button
+              variant="primary"
+              loading={sending}
+              disabled={!subject.trim() || !(preview?.eligibleCount > 0)}
+              onClick={handleSendCampaign}
+            >
+              <Send className="w-3.5 h-3.5" />
+              Send Campaign ({preview?.eligibleCount || 0})
+            </Button>
+          </div>
+        </Card>
+
+        <Card title="3. Matched Recipients" subtitle="Deduplicated by email address">
+          <div className="max-h-96 overflow-y-auto divide-y divide-border-subtle text-xs">
+            {(preview?.recipients || []).map((r: any) => (
+              <div key={r.email} className="py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold text-ink truncate">
+                    {r.full_name} · <span className="font-normal text-muted">{r.company_name}</span>
+                  </div>
+                  <div className="text-muted flex items-center gap-1">
+                    <Mail className="w-3 h-3" />
+                    {r.email}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {r.role_tag ? <StatusChip label={r.role_tag} tone="neutral" /> : null}
+                  <StatusChip label={r.customer_type} tone="brand" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      </div>
+
+      {/* Sent Campaigns History */}
+      <Card title="Sent Campaigns History">
+        <div className="divide-y divide-border-subtle text-xs">
+          {history.length === 0 ? (
+            <div className="py-4 text-center text-muted">No campaigns sent yet.</div>
+          ) : (
+            history.map((c: any) => (
+              <div key={c.id} className="py-2 flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <div className="font-bold text-ink">{c.subject}</div>
+                  <div className="text-muted">
+                    By {c.created_by_name} · Filters:{' '}
+                    {[c.filter_region, c.filter_country, c.filter_customer_type]
+                      .filter(Boolean)
+                      .join(' · ') || 'All'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <StatusChip label={`${c.sent_count} sent`} tone="success" />
+                  <StatusChip label={c.status} tone="neutral" />
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </Card>
+
+      {/* Save Template Modal */}
+      <Modal
+        open={saveTplOpen}
+        onClose={() => setSaveTplOpen(false)}
+        title="Save Email Template"
+        maxWidth="sm"
+        footer={
+          <>
+            <Button variant="outlined" onClick={() => setSaveTplOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!tplName.trim() || !subject.trim()}
+              onClick={async () => {
+                await api.post('/campaigns/templates', {
+                  name: tplName.trim(),
+                  category: tplCategory,
+                  subject,
+                  body_html: bodyHtml,
+                });
+                setSaveTplOpen(false);
+                qc.invalidateQueries({ queryKey: ['campaign-templates'] });
+              }}
+            >
+              Save Template
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2.5 text-xs">
+          <div>
+            <label className="font-bold text-ink block mb-1">Template Name *</label>
+            <input
+              value={tplName}
+              onChange={(e) => setTplName(e.target.value)}
+              placeholder="e.g. Chinese New Year Greeting"
+              className="w-full h-8 rounded-lg border border-border px-2.5"
+            />
+          </div>
+          <div>
+            <label className="font-bold text-ink block mb-1">Category</label>
+            <input
+              value={tplCategory}
+              onChange={(e) => setTplCategory(e.target.value)}
+              className="w-full h-8 rounded-lg border border-border px-2.5"
+            />
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+};

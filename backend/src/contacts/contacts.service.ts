@@ -1,0 +1,203 @@
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { DbService } from '../db/db.service';
+import { CrmAuthUser, buildCompanyVisibilityWhere, splitCsv } from '../common/visibility.util';
+
+@Injectable()
+export class ContactsService {
+  constructor(private readonly db: DbService) {}
+
+  async list(user: CrmAuthUser, query: Record<string, string>) {
+    const requestedDiv = query.division ? Number(query.division) : null;
+    const vis = buildCompanyVisibilityWhere(user, 'c', requestedDiv);
+
+    const clauses: string[] = ['ct.deleted_at IS NULL'];
+    const params: any[] = [];
+
+    if (user.role !== 'SUPER_ADMIN') {
+      const div = user.erp_company_id ?? 3;
+      clauses.push(`ct.erp_company_id = ?`);
+      params.push(div);
+    } else if (requestedDiv === 3 || requestedDiv === 7) {
+      clauses.push(`ct.erp_company_id = ?`);
+      params.push(requestedDiv);
+    }
+
+    // Contacts either belong to a visible company OR are standalone exhibition leads visible to owner/team/manager
+    clauses.push(`(ct.company_id IS NULL OR (${vis.sql}))`);
+    params.push(...vis.params);
+
+    if (query.search) {
+      const q = `%${query.search.trim()}%`;
+      clauses.push(`(ct.full_name LIKE ? OR ct.email LIKE ? OR ct.title LIKE ? OR c.name LIKE ?)`);
+      params.push(q, q, q, q);
+    }
+
+    const countries = splitCsv(query.country);
+    if (countries.length > 0) {
+      clauses.push(`COALESCE(c.country, ct.country) IN (${countries.map(() => '?').join(',')})`);
+      params.push(...countries);
+    }
+
+    const regions = splitCsv(query.region);
+    if (regions.length > 0) {
+      clauses.push(`COALESCE(c.region, ct.region) IN (${regions.map(() => '?').join(',')})`);
+      params.push(...regions);
+    }
+
+    const types = splitCsv(query.customerType);
+    if (types.length > 0) {
+      clauses.push(`COALESCE(c.customer_type, 'POTENTIAL') IN (${types.map(() => '?').join(',')})`);
+      params.push(...types);
+    }
+
+    const rows = await this.db.query<any[]>(
+      `SELECT
+        ct.*,
+        c.name AS company_name,
+        COALESCE(c.customer_type, 'POTENTIAL') AS customer_type,
+        COALESCE(c.country, ct.country) AS effective_country,
+        COALESCE(c.region, ct.region) AS effective_region,
+        u.full_name AS owner_name,
+        NULLIF(GREATEST(
+          COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.contact_id = ct.id), '1970-01-01 00:00:00'),
+          COALESCE((SELECT MAX(a.created_at) FROM crm_activities a WHERE a.contact_id = ct.id), '1970-01-01 00:00:00')
+        ), '1970-01-01 00:00:00') AS last_interacted_at,
+        ((SELECT COUNT(*) FROM crm_emails e WHERE e.contact_id = ct.id) +
+         (SELECT COUNT(*) FROM crm_activities a WHERE a.contact_id = ct.id)) AS interaction_count,
+        ((SELECT COUNT(DISTINCT DATE(e.sent_at)) FROM crm_emails e WHERE e.contact_id = ct.id) +
+         (SELECT COUNT(DISTINCT DATE(a.created_at)) FROM crm_activities a WHERE a.contact_id = ct.id
+          AND NOT EXISTS (SELECT 1 FROM crm_emails e2 WHERE e2.contact_id = ct.id AND DATE(e2.sent_at) = DATE(a.created_at)))) AS interactive_days
+       FROM crm_contacts ct
+       LEFT JOIN crm_companies c ON c.id = ct.company_id AND c.deleted_at IS NULL
+       LEFT JOIN crm_users u ON u.id = ct.owner_id
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY ct.updated_at DESC, ct.id DESC
+       LIMIT 5000`,
+      params,
+    );
+
+    const nowMs = Date.now();
+    return rows.map((r) => ({
+      ...r,
+      inactive_days: r.last_interacted_at
+        ? Math.max(0, Math.floor((nowMs - new Date(r.last_interacted_at).getTime()) / 86_400_000))
+        : null,
+    }));
+  }
+
+  async create(user: CrmAuthUser, body: any) {
+    const fullName = String(body?.full_name || '').trim();
+    if (!fullName) throw new BadRequestException('Full name is required.');
+
+    const companyId = body?.company_id ? Number(body.company_id) : null;
+    const email = body?.email ? String(body.email).trim().toLowerCase() : null;
+    const phone = body?.phone ? String(body.phone).trim() : null;
+
+    if (!companyId && !email && !phone) {
+      throw new BadRequestException('Standalone exhibition leads require an email or phone number.');
+    }
+
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BadRequestException('Invalid email format.');
+    }
+
+    const erpCompanyId =
+      user.role === 'SUPER_ADMIN'
+        ? Number(body?.erp_company_id || 3)
+        : (user.erp_company_id ?? 3);
+
+    let country = body?.country ? String(body.country).trim() : null;
+    let region = body?.region ? String(body.region).trim() : null;
+    if (country && !region) {
+      const geo = await this.db.query<any[]>(
+        `SELECT country, region FROM crm_countries WHERE LOWER(country) = LOWER(?) LIMIT 1`,
+        [country],
+      );
+      if (geo?.[0]) {
+        country = geo[0].country;
+        region = geo[0].region;
+      }
+    }
+
+    const res = await this.db.execute(
+      `INSERT INTO crm_contacts
+        (company_id, erp_company_id, full_name, title, role_tag, email, phone, country, region, lead_source,
+         owner_id, team_id, visibility, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        companyId,
+        erpCompanyId,
+        fullName,
+        body?.title || null,
+        body?.role_tag || 'OTHER',
+        email,
+        phone,
+        country,
+        region,
+        body?.lead_source || null,
+        body?.owner_id ? Number(body.owner_id) : user.id,
+        body?.team_id ? Number(body.team_id) : user.teamIds[0] || null,
+        body?.visibility || 'TEAM',
+        body?.notes || null,
+      ],
+    );
+
+    return { id: Number(res.insertId), full_name: fullName, company_id: companyId };
+  }
+
+  async update(user: CrmAuthUser, id: number, body: any) {
+    const existing = await this.db.query<any[]>(
+      `SELECT id, erp_company_id FROM crm_contacts WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+      [id],
+    );
+    if (!existing?.[0]) throw new BadRequestException('Contact not found.');
+
+    const fields: string[] = [];
+    const params: any[] = [];
+
+    if (body.full_name !== undefined) {
+      const fn = String(body.full_name || '').trim();
+      if (!fn) throw new BadRequestException('Full name cannot be empty.');
+      fields.push('full_name = ?');
+      params.push(fn);
+    }
+    if (body.email !== undefined) {
+      const email = body.email ? String(body.email).trim().toLowerCase() : null;
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw new BadRequestException('Invalid email format.');
+      }
+      fields.push('email = ?');
+      params.push(email);
+    }
+    for (const col of ['title', 'role_tag', 'phone', 'country', 'region', 'lead_source', 'status', 'notes']) {
+      if (body[col] !== undefined) {
+        fields.push(`${col} = ?`);
+        params.push(body[col] === '' ? null : body[col]);
+      }
+    }
+    for (const fk of ['company_id', 'owner_id']) {
+      if (body[fk] !== undefined) {
+        fields.push(`${fk} = ?`);
+        params.push(body[fk] ? Number(body[fk]) : null);
+      }
+    }
+    for (const flag of ['do_not_email', 'bounced']) {
+      if (body[flag] !== undefined) {
+        fields.push(`${flag} = ?`);
+        params.push(body[flag] ? 1 : 0);
+      }
+    }
+
+    if (fields.length > 0) {
+      params.push(id);
+      await this.db.execute(`UPDATE crm_contacts SET ${fields.join(', ')} WHERE id = ?`, params);
+    }
+    const [updated] = await this.db.query<any[]>(`SELECT * FROM crm_contacts WHERE id = ?`, [id]);
+    return updated;
+  }
+
+  async softDelete(id: number) {
+    await this.db.execute(`UPDATE crm_contacts SET deleted_at = NOW() WHERE id = ?`, [id]);
+    return { ok: true, id };
+  }
+}

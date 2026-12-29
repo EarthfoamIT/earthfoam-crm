@@ -1,0 +1,397 @@
+import { BadRequestException, Injectable } from '@nestjs/common';
+import bcrypt from 'bcryptjs';
+import { DbService } from '../db/db.service';
+import {
+  CrmAuthUser,
+  buildCompanyVisibilityWhere,
+  buildOpportunityVisibilityWhere,
+} from '../common/visibility.util';
+
+@Injectable()
+export class AdminService {
+  constructor(private readonly db: DbService) {}
+
+  getCountries() {
+    return this.db.query(`SELECT * FROM crm_countries ORDER BY region ASC, country ASC`);
+  }
+
+  getStages(user: CrmAuthUser, division?: number | null) {
+    if (user.role === 'SUPER_ADMIN' && (division === 3 || division === 7)) {
+      return this.db.query(
+        `SELECT * FROM crm_pipeline_stages WHERE erp_company_id = ? ORDER BY sort_order ASC`,
+        [division],
+      );
+    }
+    const div = user.erp_company_id ?? 3;
+    return this.db.query(
+      `SELECT * FROM crm_pipeline_stages WHERE erp_company_id = ? ORDER BY sort_order ASC`,
+      [div],
+    );
+  }
+
+  getTeams(user: CrmAuthUser) {
+    if (user.role === 'SUPER_ADMIN') {
+      return this.db.query(
+        `SELECT t.*, (SELECT COUNT(*) FROM crm_team_members tm WHERE tm.team_id = t.id) AS member_count
+         FROM crm_teams t WHERE t.is_active = 1 ORDER BY t.erp_company_id ASC, t.name ASC`,
+      );
+    }
+    return this.db.query(
+      `SELECT t.*, (SELECT COUNT(*) FROM crm_team_members tm WHERE tm.team_id = t.id) AS member_count
+       FROM crm_teams t WHERE t.is_active = 1 AND t.erp_company_id = ? ORDER BY t.name ASC`,
+      [user.erp_company_id ?? 3],
+    );
+  }
+
+  async createTeam(body: { name: string; erp_company_id: number; region?: string }) {
+    const name = String(body?.name || '').trim();
+    if (!name) throw new BadRequestException('Team name is required.');
+    const res = await this.db.execute(
+      `INSERT INTO crm_teams (name, erp_company_id, region) VALUES (?, ?, ?)`,
+      [name, Number(body?.erp_company_id || 3), body?.region || null],
+    );
+    return { id: Number(res.insertId), name };
+  }
+
+  async updateTeam(id: number, body: { name?: string; erp_company_id?: number; region?: string }) {
+    const fields: string[] = [];
+    const params: any[] = [];
+    if (body.name !== undefined) {
+      const n = String(body.name || '').trim();
+      if (!n) throw new BadRequestException('Team name cannot be empty.');
+      fields.push('name = ?');
+      params.push(n);
+    }
+    if (body.erp_company_id !== undefined) {
+      fields.push('erp_company_id = ?');
+      params.push(Number(body.erp_company_id));
+    }
+    if (body.region !== undefined) {
+      fields.push('region = ?');
+      params.push(body.region || null);
+    }
+    if (fields.length > 0) {
+      params.push(id);
+      await this.db.execute(`UPDATE crm_teams SET ${fields.join(', ')} WHERE id = ?`, params);
+    }
+    return { ok: true, id };
+  }
+
+  async softDeleteTeam(id: number) {
+    await this.db.execute(`UPDATE crm_teams SET is_active = 0 WHERE id = ?`, [id]);
+    return { ok: true, id };
+  }
+
+  getTeamMembers(teamId: number) {
+    return this.db.query(
+      `SELECT u.id, u.full_name, u.email, u.role, tm.team_role
+       FROM crm_team_members tm
+       INNER JOIN crm_users u ON u.id = tm.user_id
+       WHERE tm.team_id = ? AND u.is_active = 1
+       ORDER BY u.full_name ASC`,
+      [teamId],
+    );
+  }
+
+  async addTeamMember(teamId: number, userId: number, teamRole: 'LEAD' | 'MEMBER' = 'MEMBER') {
+    await this.db.execute(
+      `INSERT INTO crm_team_members (team_id, user_id, team_role) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE team_role = VALUES(team_role)`,
+      [teamId, userId, teamRole],
+    );
+    return { ok: true };
+  }
+
+  async removeTeamMember(teamId: number, userId: number) {
+    await this.db.execute(`DELETE FROM crm_team_members WHERE team_id = ? AND user_id = ?`, [
+      teamId,
+      userId,
+    ]);
+    return { ok: true };
+  }
+
+  async getUsers(user: CrmAuthUser) {
+    const where =
+      user.role === 'SUPER_ADMIN'
+        ? ''
+        : `WHERE u.erp_company_id = ${Number(user.erp_company_id ?? 3)}`;
+    return this.db.query(
+      `SELECT u.id, u.email, u.full_name, u.role, u.erp_company_id, u.erp_user_id, u.auth_provider,
+              u.managed_regions, u.managed_countries, u.is_active, u.last_login_at,
+              GROUP_CONCAT(t.id ORDER BY t.name SEPARATOR ',') AS team_ids,
+              GROUP_CONCAT(t.name ORDER BY t.name SEPARATOR ', ') AS team_names
+       FROM crm_users u
+       LEFT JOIN crm_team_members tm ON tm.user_id = u.id
+       LEFT JOIN crm_teams t ON t.id = tm.team_id AND t.is_active = 1
+       ${where}
+       GROUP BY u.id
+       ORDER BY u.full_name ASC`,
+    );
+  }
+
+  async inviteUser(body: any) {
+    const email = String(body?.email || '').trim().toLowerCase();
+    const fullName = String(body?.full_name || '').trim();
+    if (!email || !fullName) throw new BadRequestException('Email and full name are required.');
+
+    const role = body?.role || 'REP';
+    const erpCompanyId =
+      role === 'SUPER_ADMIN' && (body?.erp_company_id === null || body?.erp_company_id === '')
+        ? null
+        : Number(body?.erp_company_id || 3);
+
+    const authProvider =
+      body?.auth_provider || (email.endsWith('@earthfoam.com') ? 'GOOGLE' : 'PASSWORD');
+    const passwordHash = body?.password ? await bcrypt.hash(String(body.password), 10) : null;
+
+    const res = await this.db.execute(
+      `INSERT INTO crm_users
+        (email, full_name, role, erp_company_id, erp_user_id, auth_provider, password_hash, managed_regions, managed_countries)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        email,
+        fullName,
+        role,
+        erpCompanyId,
+        body?.erp_user_id ? Number(body.erp_user_id) : null,
+        authProvider,
+        passwordHash,
+        body?.managed_regions || null,
+        body?.managed_countries || null,
+      ],
+    );
+    const userId = Number(res.insertId);
+    const teamIds: number[] = Array.isArray(body?.team_ids) ? body.team_ids : [];
+    for (const tid of teamIds) {
+      await this.db.execute(
+        `INSERT IGNORE INTO crm_team_members (team_id, user_id, team_role) VALUES (?, ?, ?)`,
+        [Number(tid), userId, role === 'MANAGER' ? 'LEAD' : 'MEMBER'],
+      );
+    }
+    return { id: userId, email, full_name: fullName };
+  }
+
+  async updateUser(id: number, body: any) {
+    const fields: string[] = [];
+    const params: any[] = [];
+    for (const col of ['full_name', 'role', 'auth_provider', 'managed_regions', 'managed_countries']) {
+      if (body[col] !== undefined) {
+        fields.push(`${col} = ?`);
+        params.push(body[col] === '' ? null : body[col]);
+      }
+    }
+    if (body.erp_company_id !== undefined) {
+      fields.push('erp_company_id = ?');
+      params.push(body.erp_company_id === null || body.erp_company_id === '' ? null : Number(body.erp_company_id));
+    }
+    if (body.is_active !== undefined) {
+      fields.push('is_active = ?');
+      params.push(body.is_active ? 1 : 0);
+    }
+    if (fields.length > 0) {
+      params.push(id);
+      await this.db.execute(`UPDATE crm_users SET ${fields.join(', ')} WHERE id = ?`, params);
+    }
+    if (Array.isArray(body.team_ids)) {
+      await this.db.execute(`DELETE FROM crm_team_members WHERE user_id = ?`, [id]);
+      const memberRole = body.role === 'MANAGER' ? 'LEAD' : 'MEMBER';
+      for (const tid of body.team_ids) {
+        await this.db.execute(
+          `INSERT IGNORE INTO crm_team_members (team_id, user_id, team_role) VALUES (?, ?, ?)`,
+          [Number(tid), id, memberRole],
+        );
+      }
+    }
+    return { ok: true, id };
+  }
+
+  async globalSearch(user: CrmAuthUser, rawQuery: string) {
+    const q = String(rawQuery || '').trim();
+    if (!q) return { companies: [], contacts: [], opportunities: [] };
+    const like = `%${q}%`;
+    const compVis = buildCompanyVisibilityWhere(user, 'c', null);
+    const oppVis = buildOpportunityVisibilityWhere(user, 'o', 'c', null);
+
+    const [companies, contacts, opportunities] = await Promise.all([
+      this.db.query(
+        `SELECT c.id, c.name, c.city, c.country, c.customer_type
+         FROM crm_companies c
+         WHERE ${compVis.sql} AND (c.name LIKE ? OR c.city LIKE ? OR c.country LIKE ?)
+         ORDER BY c.name ASC LIMIT 6`,
+        [...compVis.params, like, like, like],
+      ),
+      this.db.query(
+        `SELECT ct.id, ct.full_name, ct.email, ct.company_id, c.name AS company_name
+         FROM crm_contacts ct
+         LEFT JOIN crm_companies c ON c.id = ct.company_id AND c.deleted_at IS NULL
+         WHERE ct.deleted_at IS NULL AND (ct.company_id IS NULL OR (${compVis.sql}))
+           AND (ct.full_name LIKE ? OR ct.email LIKE ?)
+         ORDER BY ct.full_name ASC LIMIT 6`,
+        [...compVis.params, like, like],
+      ),
+      this.db.query(
+        `SELECT o.id, o.title, o.amount, o.currency, c.name AS company_name, s.stage_name
+         FROM crm_opportunities o
+         LEFT JOIN crm_companies c ON c.id = o.company_id
+         LEFT JOIN crm_pipeline_stages s ON s.id = o.stage_id
+         WHERE ${oppVis.sql} AND (o.title LIKE ? OR c.name LIKE ?)
+         ORDER BY o.id DESC LIMIT 6`,
+        [...oppVis.params, like, like],
+      ),
+    ]);
+
+    return { companies, contacts, opportunities };
+  }
+
+  async getViewPrefs(userId: number, screenKey: string) {
+    const rows = await this.db.query<any[]>(
+      `SELECT * FROM crm_user_view_prefs WHERE user_id = ? AND screen_key = ? AND is_default = 1 LIMIT 1`,
+      [userId, screenKey],
+    );
+    return rows?.[0] || null;
+  }
+
+  async saveViewPrefs(userId: number, screenKey: string, body: any) {
+    await this.db.execute(
+      `INSERT INTO crm_user_view_prefs (user_id, screen_key, view_name, is_default, column_order, hidden_columns, density, view_mode)
+       VALUES (?, ?, 'default', 1, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         column_order = VALUES(column_order),
+         hidden_columns = VALUES(hidden_columns),
+         density = VALUES(density),
+         view_mode = VALUES(view_mode)`,
+      [
+        userId,
+        screenKey,
+        body?.column_order || null,
+        body?.hidden_columns || null,
+        body?.density || 'comfortable',
+        body?.view_mode || 'table',
+      ],
+    );
+    return { ok: true };
+  }
+
+  async createActivity(user: CrmAuthUser, body: any) {
+    const res = await this.db.execute(
+      `INSERT INTO crm_activities (company_id, contact_id, opportunity_id, activity_type, subject, body, due_at, assigned_to, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        body?.company_id ? Number(body.company_id) : null,
+        body?.contact_id ? Number(body.contact_id) : null,
+        body?.opportunity_id ? Number(body.opportunity_id) : null,
+        body?.activity_type || 'NOTE',
+        body?.subject || null,
+        body?.body || null,
+        body?.due_at || null,
+        body?.assigned_to ? Number(body.assigned_to) : user.id,
+        user.id,
+      ],
+    );
+    return { id: Number(res.insertId) };
+  }
+
+  getTasks(user: CrmAuthUser) {
+    const whereUser =
+      user.role === 'SUPER_ADMIN' || user.role === 'DIVISION_ADMIN'
+        ? ''
+        : `AND (a.assigned_to = ${Number(user.id)} OR a.created_by = ${Number(user.id)})`;
+    return this.db.query(
+      `SELECT
+        a.*,
+        c.name AS company_name,
+        o.title AS opportunity_title,
+        o.status AS opportunity_status,
+        o.amount AS opportunity_amount,
+        o.currency AS opportunity_currency,
+        s.stage_name,
+        u.full_name AS assigned_to_name,
+        DATEDIFF(NOW(), COALESCE((SELECT MAX(a2.created_at) FROM crm_activities a2 WHERE a2.opportunity_id = o.id), o.updated_at, o.created_at)) AS days_idle,
+        DATEDIFF(NOW(), COALESCE((SELECT MAX(a2.created_at) FROM crm_activities a2 WHERE a2.opportunity_id = o.id AND a2.activity_type = 'STAGE_CHANGE'), o.created_at)) AS days_in_stage
+       FROM crm_activities a
+       LEFT JOIN crm_companies c ON c.id = a.company_id
+       LEFT JOIN crm_opportunities o ON o.id = a.opportunity_id
+       LEFT JOIN crm_pipeline_stages s ON s.id = o.stage_id
+       LEFT JOIN crm_users u ON u.id = a.assigned_to
+       WHERE a.activity_type = 'TASK'
+         AND (o.id IS NULL OR o.deleted_at IS NULL)
+         ${whereUser}
+       ORDER BY a.completed_at IS NOT NULL, a.due_at IS NULL, a.due_at ASC, a.id DESC
+       LIMIT 200`,
+    );
+  }
+
+  async toggleTask(id: number) {
+    const rows = await this.db.query<any[]>(
+      `SELECT id, completed_at FROM crm_activities WHERE id = ? AND activity_type = 'TASK' LIMIT 1`,
+      [id],
+    );
+    if (!rows?.[0]) throw new BadRequestException('Task not found.');
+    const next = rows[0].completed_at ? null : new Date();
+    await this.db.execute(`UPDATE crm_activities SET completed_at = ? WHERE id = ?`, [next, id]);
+    return { id, completed_at: next };
+  }
+
+  async getDashboardSummary(user: CrmAuthUser, division?: number | null) {
+    const compVis = buildCompanyVisibilityWhere(user, 'c', division);
+    const oppVis = buildOpportunityVisibilityWhere(user, 'o', 'c', division);
+
+    const [companyStats] = await this.db.query<any[]>(
+      `SELECT
+        COUNT(*) AS total_companies,
+        SUM(CASE WHEN c.customer_type = 'CURRENT' THEN 1 ELSE 0 END) AS current_count,
+        SUM(CASE WHEN c.customer_type = 'SAMPLE' THEN 1 ELSE 0 END) AS sample_count,
+        SUM(CASE WHEN c.customer_type = 'POTENTIAL' THEN 1 ELSE 0 END) AS potential_count
+       FROM crm_companies c WHERE ${compVis.sql}`,
+      compVis.params,
+    );
+
+    const [oppStats] = await this.db.query<any[]>(
+      `SELECT
+        COUNT(*) AS open_opps,
+        COALESCE(SUM(o.amount_usd), 0) AS pipeline_usd,
+        COALESCE(SUM(o.amount_usd * o.win_probability / 100), 0) AS weighted_usd
+       FROM crm_opportunities o
+       LEFT JOIN crm_companies c ON c.id = o.company_id
+       WHERE ${oppVis.sql} AND o.status = 'OPEN'`,
+      oppVis.params,
+    );
+
+    const byCountry = await this.db.query<any[]>(
+      `SELECT
+        c.country,
+        c.region,
+        mc.alpha3,
+        COUNT(DISTINCT c.id) AS company_count,
+        SUM(CASE WHEN c.customer_type = 'POTENTIAL' THEN 1 ELSE 0 END) AS potential_count,
+        SUM(CASE WHEN c.customer_type = 'CURRENT' THEN 1 ELSE 0 END) AS current_count,
+        COUNT(DISTINCT CASE WHEN o.status = 'OPEN' AND o.deleted_at IS NULL THEN o.id END) AS open_opp_count,
+        COALESCE(SUM(CASE WHEN o.status = 'OPEN' AND o.deleted_at IS NULL THEN o.amount_usd ELSE 0 END), 0) AS open_opp_usd
+       FROM crm_companies c
+       LEFT JOIN crm_countries mc ON mc.country = c.country
+       LEFT JOIN crm_opportunities o ON o.company_id = c.id
+       WHERE ${compVis.sql} AND c.country IS NOT NULL
+       GROUP BY c.country, c.region, mc.alpha3
+       ORDER BY company_count DESC`,
+      compVis.params,
+    );
+
+    const byStage = await this.db.query<any[]>(
+      `SELECT
+        s.id AS stage_id,
+        s.stage_name,
+        COUNT(o.id) AS deal_count,
+        COALESCE(SUM(o.amount_usd), 0) AS total_usd
+       FROM crm_pipeline_stages s
+       LEFT JOIN crm_opportunities o ON o.stage_id = s.id AND o.deleted_at IS NULL AND o.status = 'OPEN'
+       LEFT JOIN crm_companies c ON c.id = o.company_id
+       WHERE s.is_won = 0 AND s.is_lost = 0
+         AND (o.id IS NULL OR (${oppVis.sql}))
+       GROUP BY s.id, s.stage_name, s.sort_order
+       ORDER BY s.sort_order ASC`,
+      oppVis.params,
+    );
+
+    return { companyStats, oppStats, byCountry, byStage };
+  }
+}

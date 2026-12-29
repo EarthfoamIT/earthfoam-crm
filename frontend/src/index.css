@@ -1,0 +1,30 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --ef-brand: #EA805C;
+  --ef-brand-hover: #DE6C46;
+  --ef-tonal-brand-bg: #FCE6DC;
+  --ef-tonal-brand-text: #9A3D1C;
+  --ef-tonal-brand-solid: #BF5530;
+
+  --ef-ink: #141617;
+  --ef-text: #3A3A3A;
+  --ef-text-muted: #6A6A6A;
+
+  --ef-white: #FFFFFF;
+  --ef-surface: #F0EFE5;
+  --ef-surface-muted: #F7F6F1;
+  --ef-surface-subtle: #FBFAF7;
+  --ef-border: #DDDDDD;
+  --ef-border-subtle: #ECEBE4;
+}
+
+body {
+  font-family: 'Manrope', 'Segoe UI', sans-serif;
+  background-color: var(--ef-surface);
+  color: var(--ef-text);
+  margin: 0;
+  -webkit-font-smoothing: antialiased;
+}
