@@ -758,27 +758,39 @@ export class CompaniesService {
       throw new BadRequestException('Attachment storage (S3) is not configured.');
     }
 
+    const awsEncode = (str: string) =>
+      encodeURIComponent(str).replace(
+        /[!'()*]/g,
+        (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase(),
+      );
+
     const now = new Date();
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
     const dateStamp = amzDate.slice(0, 8);
     const host = `${bucket}.s3.${region}.amazonaws.com`;
     const encodedKey = String(att.s3_key)
+      .replace(/^\/+/, '')
       .split('/')
-      .map((seg) => encodeURIComponent(seg))
+      .map((seg) => awsEncode(seg))
       .join('/');
     const canonicalUri = `/${encodedKey}`;
     const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
 
-    const qp = new URLSearchParams({
-      'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
-      'X-Amz-Credential': `${accessKey}/${credentialScope}`,
-      'X-Amz-Date': amzDate,
-      'X-Amz-Expires': '300',
-      'X-Amz-SignedHeaders': 'host',
-      'response-content-disposition': `inline; filename="${String(att.filename || 'attachment').replace(/"/g, '')}"`,
-    });
-    qp.sort();
-    const canonicalQuery = qp.toString();
+    const queryEntries: [string, string][] = [
+      ['X-Amz-Algorithm', 'AWS4-HMAC-SHA256'],
+      ['X-Amz-Credential', `${accessKey}/${credentialScope}`],
+      ['X-Amz-Date', amzDate],
+      ['X-Amz-Expires', '300'],
+      ['X-Amz-SignedHeaders', 'host'],
+      [
+        'response-content-disposition',
+        `inline; filename="${String(att.filename || 'attachment').replace(/"/g, '')}"`,
+      ],
+    ];
+    queryEntries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const canonicalQuery = queryEntries
+      .map(([k, v]) => `${awsEncode(k)}=${awsEncode(v)}`)
+      .join('&');
     const canonicalRequest = [
       'GET',
       canonicalUri,
