@@ -127,6 +127,15 @@ export class AdminController {
     return this.admin.getDashboardSummary(user, division ? Number(division) : null);
   }
 
+  @Get('dashboard/close-month-deals')
+  getCloseMonthDeals(
+    @CurrentUser() user: CrmAuthUser,
+    @Query('month') month: string,
+    @Query('division') division?: string,
+  ) {
+    return this.admin.getCloseMonthDeals(user, month, division ? Number(division) : null);
+  }
+
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
   @Get('erp-bridge/status')
   getErpBridgeStatus() {

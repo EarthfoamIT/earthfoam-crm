@@ -515,6 +515,9 @@ export class AdminService {
         COALESCE(DATE_FORMAT(o.expected_close_date, '%Y-%m'), 'NO_DATE') AS month_key,
         COUNT(*) AS deal_count,
         COALESCE(SUM(o.amount_usd), 0) AS total_usd,
+        COALESCE(SUM(CASE WHEN o.win_probability >= 70 THEN o.amount_usd ELSE 0 END), 0) AS likely_usd,
+        SUM(CASE WHEN o.win_probability >= 70 THEN 1 ELSE 0 END) AS likely_count,
+        ROUND(COALESCE(AVG(o.win_probability), 0), 0) AS avg_win_pct,
         COALESCE(SUM(o.amount_usd * o.win_probability / 100), 0) AS weighted_usd
        FROM crm_opportunities o
        LEFT JOIN crm_companies c ON c.id = o.company_id
@@ -541,5 +544,37 @@ export class AdminService {
     );
 
     return { companyStats, oppStats, byCountry, byRegion, byStage, byCloseMonth };
+  }
+
+  async getCloseMonthDeals(user: CrmAuthUser, monthKey: string, division?: number | null) {
+    const oppVis = buildOpportunityVisibilityWhere(user, 'o', 'c', division);
+    const isNoDate = !monthKey || monthKey === 'NO_DATE';
+    const monthFilter = isNoDate
+      ? 'o.expected_close_date IS NULL'
+      : `DATE_FORMAT(o.expected_close_date, '%Y-%m') = ?`;
+    const params = isNoDate ? oppVis.params : [...oppVis.params, monthKey];
+
+    return this.db.query<any[]>(
+      `SELECT
+        o.id,
+        o.title,
+        o.amount,
+        o.currency,
+        o.amount_usd,
+        o.win_probability,
+        o.expected_close_date,
+        c.id AS company_id,
+        c.name AS company_name,
+        c.country,
+        s.stage_name,
+        u.full_name AS owner_name
+       FROM crm_opportunities o
+       LEFT JOIN crm_companies c ON c.id = o.company_id
+       LEFT JOIN crm_pipeline_stages s ON s.id = o.stage_id
+       LEFT JOIN crm_users u ON u.id = o.owner_id
+       WHERE ${oppVis.sql} AND o.status = 'OPEN' AND ${monthFilter}
+       ORDER BY o.win_probability DESC, o.amount_usd DESC, o.expected_close_date ASC`,
+      params,
+    );
   }
 }

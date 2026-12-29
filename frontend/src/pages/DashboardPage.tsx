@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { Globe, Building2, TrendingUp, DollarSign, CalendarCheck } from 'lucide-react';
+import { Globe, Building2, TrendingUp, DollarSign, CalendarCheck, ArrowUpRight } from 'lucide-react';
 import api from '@/lib/api';
+import { formatDate } from '@/lib/date';
 import { useAuth } from '@/context/AuthContext';
-import { Card, StatusChip } from '@/components/ui';
+import { Button, Card, Modal, StatusChip } from '@/components/ui';
 import { WorldMapCard } from '@/components/WorldMapCard';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -21,12 +22,24 @@ export const DashboardPage: React.FC = () => {
   const { division } = useAuth();
   const navigate = useNavigate();
   const [breakdownView, setBreakdownView] = useState<'region' | 'country'>('region');
+  const [selectedMonth, setSelectedMonth] = useState<any | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ['dashboard-summary', division],
     queryFn: async () => {
       const q = division ? `?division=${division}` : '';
       const res = await api.get(`/dashboard/summary${q}`);
+      return res.data;
+    },
+  });
+
+  const { data: monthDeals = [], isLoading: loadingMonthDeals } = useQuery({
+    queryKey: ['dashboard-close-month-deals', selectedMonth?.month_key, division],
+    enabled: !!selectedMonth,
+    queryFn: async () => {
+      const params = new URLSearchParams({ month: selectedMonth.month_key });
+      if (division) params.set('division', String(division));
+      const res = await api.get(`/dashboard/close-month-deals?${params.toString()}`);
       return res.data;
     },
   });
@@ -122,7 +135,7 @@ export const DashboardPage: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         <Card
           title="Expected Wins by Close Month"
-          subtitle="Open opportunities grouped by expected close date (USD)"
+          subtitle="Click a month to inspect deals & win probability (USD)"
           headerAction={
             <div className="flex items-center gap-3 text-[10px] text-muted">
               <span className="inline-flex items-center gap-1">
@@ -131,7 +144,7 @@ export const DashboardPage: React.FC = () => {
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-sm bg-[#EA805C] inline-block" />
-                Weighted Win
+                Likely to Win (≥ 70%)
               </span>
             </div>
           }
@@ -145,30 +158,44 @@ export const DashboardPage: React.FC = () => {
             <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
               {byCloseMonth.map((row: any) => {
                 const total = Number(row.total_usd || 0);
-                const weighted = Math.round(Number(row.weighted_usd || 0));
+                const likely = Number(row.likely_usd || 0);
+                const avgWin = Number(row.avg_win_pct || 0);
                 const totalPct = Math.min(100, Math.round((total / maxMonthTotal) * 100));
-                const weightedPct = Math.min(100, Math.round((weighted / maxMonthTotal) * 100));
+                const likelyPct = Math.min(100, Math.round((likely / maxMonthTotal) * 100));
+                const avgTone =
+                  avgWin >= 70
+                    ? 'bg-[#DCFCE7] text-[#166534]'
+                    : avgWin >= 40
+                      ? 'bg-[#FEF3C7] text-[#92400E]'
+                      : 'bg-white border border-border-subtle text-muted';
                 return (
                   <button
                     key={row.month_key}
-                    onClick={() => navigate('/opportunities')}
+                    onClick={() => setSelectedMonth(row)}
                     className="w-full p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle text-left transition-colors"
                   >
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-xs font-bold text-ink">
                           {formatCloseMonth(row.month_key)}
                         </span>
                         <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-white border border-border-subtle text-muted">
                           {row.deal_count} {Number(row.deal_count) === 1 ? 'deal' : 'deals'}
                         </span>
+                        <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${avgTone}`}>
+                          Avg Win: {avgWin}%
+                        </span>
                       </div>
                       <div className="text-right">
                         <span className="text-xs font-extrabold text-ink">
                           ${total.toLocaleString()}
                         </span>
-                        <span className="text-[10px] text-muted ml-2">
-                          Weighted: ${weighted.toLocaleString()}
+                        <span
+                          className={`text-[10px] ml-2 font-semibold ${
+                            likely > 0 ? 'text-brand-text' : 'text-muted'
+                          }`}
+                        >
+                          Likely: ${likely.toLocaleString()}
                         </span>
                       </div>
                     </div>
@@ -179,7 +206,7 @@ export const DashboardPage: React.FC = () => {
                       />
                       <div
                         className="absolute inset-y-0 left-0 rounded-full bg-[#EA805C]"
-                        style={{ width: `${weightedPct}%` }}
+                        style={{ width: `${likelyPct}%` }}
                       />
                     </div>
                   </button>
@@ -294,6 +321,94 @@ export const DashboardPage: React.FC = () => {
           </div>
         )}
       </Card>
+
+      {/* Monthly Deal Breakdown Modal */}
+      <Modal
+        open={!!selectedMonth}
+        onClose={() => setSelectedMonth(null)}
+        title={
+          selectedMonth
+            ? `${formatCloseMonth(selectedMonth.month_key)} — Closing Deals`
+            : 'Closing Deals'
+        }
+        subtitle={
+          selectedMonth
+            ? `${selectedMonth.deal_count} open deal(s) · Total $${Number(
+                selectedMonth.total_usd || 0,
+              ).toLocaleString()} · Likely to Win (≥70%): $${Number(
+                selectedMonth.likely_usd || 0,
+              ).toLocaleString()} · Avg Win: ${Number(selectedMonth.avg_win_pct || 0)}%`
+            : undefined
+        }
+        maxWidth="lg"
+        footer={
+          <>
+            <Button variant="secondary" size="sm" onClick={() => setSelectedMonth(null)}>
+              Close
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                setSelectedMonth(null);
+                navigate('/opportunities');
+              }}
+            >
+              Open Pipeline <ArrowUpRight className="w-3.5 h-3.5 ml-1" />
+            </Button>
+          </>
+        }
+      >
+        {loadingMonthDeals ? (
+          <div className="py-8 text-center text-xs text-muted">Loading deals...</div>
+        ) : monthDeals.length === 0 ? (
+          <div className="py-8 text-center text-xs text-muted">
+            No open deals found for this month.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-border-subtle text-[10px] font-bold uppercase text-muted">
+                  <th className="py-2 pr-3">Opportunity / Company</th>
+                  <th className="py-2 px-2">Stage</th>
+                  <th className="py-2 px-2">Close Date</th>
+                  <th className="py-2 px-2 text-right">Amount (USD)</th>
+                  <th className="py-2 pl-2 text-right">Win %</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-subtle text-xs">
+                {monthDeals.map((d: any) => {
+                  const pct = Number(d.win_probability || 0);
+                  const tone = pct >= 70 ? 'success' : pct >= 40 ? 'warning' : 'neutral';
+                  return (
+                    <tr key={d.id} className="hover:bg-surface-subtle">
+                      <td className="py-2 pr-3">
+                        <div className="font-bold text-ink">{d.title}</div>
+                        <div className="text-[11px] text-muted">
+                          {d.company_name || '—'}
+                          {d.country ? ` · ${d.country}` : ''}
+                        </div>
+                      </td>
+                      <td className="py-2 px-2">
+                        <StatusChip label={d.stage_name || '—'} tone="neutral" />
+                      </td>
+                      <td className="py-2 px-2 text-[11px] text-muted whitespace-nowrap">
+                        {formatDate(d.expected_close_date)}
+                      </td>
+                      <td className="py-2 px-2 text-right font-bold text-ink whitespace-nowrap">
+                        ${Number(d.amount_usd || 0).toLocaleString()}
+                      </td>
+                      <td className="py-2 pl-2 text-right">
+                        <StatusChip label={`${pct}%`} tone={tone} />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };
