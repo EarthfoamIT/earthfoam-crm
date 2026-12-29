@@ -166,7 +166,7 @@ const KanbanColumn: React.FC<{
   return (
     <div
       ref={setNodeRef}
-      className={`w-64 shrink-0 rounded-xl border p-2 flex flex-col max-h-[calc(100vh-145px)] transition-colors ${
+      className={`w-64 shrink-0 snap-start rounded-xl border p-2 flex flex-col max-h-[calc(100vh-145px)] transition-colors ${
         isOver ? 'bg-brand-bg/50 border-brand border-dashed' : 'bg-surface-muted border-border-subtle'
       }`}
     >
@@ -486,7 +486,7 @@ export const OpportunitiesPage: React.FC = () => {
 
       {viewMode === 'kanban' ? (
         <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
-          <div className="flex gap-2.5 overflow-x-auto pb-3">
+          <div className="flex gap-2.5 overflow-x-auto snap-x snap-mandatory pb-3">
             {stages.map((st: any) => (
               <KanbanColumn
                 key={st.id}

@@ -111,14 +111,19 @@ export const DashboardPage: React.FC = () => {
         <Card bodyClassName="p-3">
           <div className="flex items-center gap-2.5">
             <div className="h-9 w-9 rounded-xl bg-[#FEF3C7] text-[#92400E] flex items-center justify-center shrink-0">
-              <Globe className="w-4 h-4" />
+              <CalendarCheck className="w-4 h-4" />
             </div>
             <div>
-              <div className="text-[11px] font-semibold text-muted uppercase">Weighted Forecast</div>
-              <div className="text-lg font-extrabold text-ink leading-tight">
-                ${Math.round(Number(os.weighted_usd || 0)).toLocaleString()}
+              <div className="text-[11px] font-semibold text-muted uppercase">
+                Likely to Win (≥ 70%)
               </div>
-              <div className="text-[10px] text-muted">Amount × Win %</div>
+              <div className="text-lg font-extrabold text-ink leading-tight">
+                ${Number(os.likely_usd || 0).toLocaleString()}
+              </div>
+              <div className="text-[10px] text-muted">
+                {Number(os.likely_count || 0)} high-confidence{' '}
+                {Number(os.likely_count || 0) === 1 ? 'deal' : 'deals'}
+              </div>
             </div>
           </div>
         </Card>
@@ -381,7 +386,14 @@ export const DashboardPage: React.FC = () => {
                   const pct = Number(d.win_probability || 0);
                   const tone = pct >= 70 ? 'success' : pct >= 40 ? 'warning' : 'neutral';
                   return (
-                    <tr key={d.id} className="hover:bg-surface-subtle">
+                    <tr
+                      key={d.id}
+                      onClick={() => {
+                        setSelectedMonth(null);
+                        navigate(`/opportunities?open=${d.id}`);
+                      }}
+                      className="hover:bg-surface-muted cursor-pointer transition-colors"
+                    >
                       <td className="py-2 pr-3">
                         <div className="font-bold text-ink">{d.title}</div>
                         <div className="text-[11px] text-muted">

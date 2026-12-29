@@ -509,6 +509,8 @@ export class AdminService {
       `SELECT
         COUNT(*) AS open_opps,
         COALESCE(SUM(o.amount_usd), 0) AS pipeline_usd,
+        COALESCE(SUM(CASE WHEN o.win_probability >= 70 THEN o.amount_usd ELSE 0 END), 0) AS likely_usd,
+        SUM(CASE WHEN o.win_probability >= 70 THEN 1 ELSE 0 END) AS likely_count,
         COALESCE(SUM(o.amount_usd * o.win_probability / 100), 0) AS weighted_usd
        FROM crm_opportunities o
        LEFT JOIN crm_companies c ON c.id = o.company_id

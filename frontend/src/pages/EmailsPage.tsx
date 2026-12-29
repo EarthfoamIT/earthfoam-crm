@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  ArrowLeft,
   ArrowUpRight,
   Inbox,
   Mail,
@@ -39,6 +40,7 @@ export const EmailsPage: React.FC = () => {
   const [onlyPinned, setOnlyPinned] = useState(false);
   const [onlyAttachments, setOnlyAttachments] = useState(false);
   const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
+  const [mobileShowThread, setMobileShowThread] = useState(false);
 
   useEffect(() => {
     const cid = searchParams.get('companyId');
@@ -172,7 +174,7 @@ export const EmailsPage: React.FC = () => {
               </option>
             ))}
           </select>
-          <div className="flex items-center gap-1.5 h-7 rounded-full border border-border bg-surface-subtle px-2.5 w-60">
+          <div className="flex items-center gap-1.5 h-7 rounded-full border border-border bg-surface-subtle px-2.5 w-full sm:w-60">
             <Search className="w-3.5 h-3.5 text-muted shrink-0" />
             <input
               value={search}
@@ -211,7 +213,11 @@ export const EmailsPage: React.FC = () => {
       {/* Split-Pane Reader */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
         {/* Left Pane: Thread List */}
-        <div className="lg:col-span-4 bg-white border border-border-subtle rounded-xl overflow-hidden flex flex-col max-h-[calc(100vh-210px)]">
+        <div
+          className={`lg:col-span-4 bg-white border border-border-subtle rounded-xl overflow-hidden flex-col max-h-[calc(100vh-210px)] ${
+            mobileShowThread ? 'hidden lg:flex' : 'flex'
+          }`}
+        >
           <div className="px-3 py-2 border-b border-border-subtle bg-surface-muted text-[11px] font-bold uppercase tracking-wider text-muted">
             Conversations ({threads.length})
           </div>
@@ -230,7 +236,10 @@ export const EmailsPage: React.FC = () => {
                   <button
                     key={thr.key}
                     type="button"
-                    onClick={() => setSelectedThreadKey(thr.key)}
+                    onClick={() => {
+                      setSelectedThreadKey(thr.key);
+                      setMobileShowThread(true);
+                    }}
                     className={`w-full text-left p-3 transition-colors space-y-1 ${
                       active
                         ? 'bg-brand-bg/50 border-l-2 border-brand-solid'
@@ -271,7 +280,11 @@ export const EmailsPage: React.FC = () => {
         </div>
 
         {/* Right Pane: Full Conversation */}
-        <div className="lg:col-span-8 bg-white border border-border-subtle rounded-xl overflow-hidden flex flex-col max-h-[calc(100vh-210px)]">
+        <div
+          className={`lg:col-span-8 bg-white border border-border-subtle rounded-xl overflow-hidden flex-col max-h-[calc(100vh-210px)] ${
+            mobileShowThread ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
           {!activeThread ? (
             <div className="p-12 text-center text-xs text-muted space-y-2 m-auto">
               <Mail className="w-8 h-8 mx-auto text-muted/50" />
@@ -280,8 +293,16 @@ export const EmailsPage: React.FC = () => {
             </div>
           ) : (
             <>
-              <div className="px-4 py-3 border-b border-border-subtle bg-surface-subtle flex items-center justify-between gap-2 flex-wrap">
-                <div className="min-w-0">
+              <div className="px-3 sm:px-4 py-3 border-b border-border-subtle bg-surface-subtle flex items-center justify-between gap-2 flex-wrap">
+                <div className="min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => setMobileShowThread(false)}
+                    className="lg:hidden inline-flex items-center gap-1 text-[11px] font-bold text-brand-text mb-1"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Back to Conversations
+                  </button>
                   <h2 className="text-sm font-extrabold text-ink truncate">{activeThread.subject}</h2>
                   <div className="text-[11px] text-muted">
                     {activeThread.companyName}

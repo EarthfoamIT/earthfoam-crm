@@ -318,7 +318,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
     }
 
     for (const op of results.opportunities || []) {
-      const to = '/opportunities';
+      const to = `/opportunities?open=${op.id}`;
       const sub = `${op.company_name || '—'} · ${op.stage_name || '—'} · ${Number(op.win_probability || 0)}% win`;
       items.push({
         key: `op-${op.id}`,

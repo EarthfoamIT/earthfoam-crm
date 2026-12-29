@@ -39,26 +39,26 @@ export const Modal: React.FC<ModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-[1px]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/40 backdrop-blur-[1px]">
       <div
-        className={`w-full ${WIDTHS[maxWidth]} bg-white rounded-2xl shadow-2xl border border-border-subtle flex flex-col max-h-[90vh]`}
+        className={`w-full ${WIDTHS[maxWidth]} bg-white rounded-2xl shadow-2xl border border-border-subtle flex flex-col max-h-[92vh]`}
       >
-        <div className="px-5 py-4 border-b border-border-subtle flex items-start justify-between gap-3">
-          <div>
+        <div className="px-4 sm:px-5 py-3 sm:py-4 border-b border-border-subtle flex items-start justify-between gap-3">
+          <div className="min-w-0">
             <h2 className="text-base font-bold text-ink">{title}</h2>
             {subtitle ? <p className="text-xs text-muted mt-0.5">{subtitle}</p> : null}
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-muted hover:bg-surface-muted hover:text-ink"
+            className="p-1.5 rounded-lg text-muted hover:bg-surface-muted hover:text-ink shrink-0"
             aria-label="Close"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-5 overflow-y-auto flex-1">{children}</div>
+        <div className="p-4 sm:p-5 overflow-y-auto flex-1">{children}</div>
         {footer ? (
-          <div className="px-5 py-3 border-t border-border-subtle bg-surface-subtle rounded-b-2xl flex items-center justify-end gap-2">
+          <div className="px-4 sm:px-5 py-3 border-t border-border-subtle bg-surface-subtle rounded-b-2xl flex flex-wrap items-center justify-end gap-2">
             {footer}
           </div>
         ) : null}

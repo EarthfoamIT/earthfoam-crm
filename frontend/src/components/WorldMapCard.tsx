@@ -104,7 +104,7 @@ export const WorldMapCard: React.FC<WorldMapCardProps> = ({ byCountry, onSelectC
       title="Global CRM Map"
       subtitle="Pinch / Ctrl+scroll or use +/- to zoom · Drag to pan · Click any highlighted country"
       headerAction={
-        <div className="flex items-center gap-1 bg-surface-muted p-0.5 rounded-full border border-border-subtle">
+        <div className="flex flex-wrap items-center gap-1 bg-surface-muted p-0.5 rounded-full border border-border-subtle">
           {[
             { id: 'company_count', label: 'Accounts' },
             { id: 'potential_count', label: 'Potential' },

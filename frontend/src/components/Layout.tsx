@@ -106,7 +106,7 @@ export const Layout: React.FC = () => {
   );
 
   return (
-    <div className="min-h-screen bg-surface flex">
+    <div className="min-h-screen bg-surface flex overflow-x-hidden">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:block w-56 shrink-0 bg-white border-r border-border-subtle">
         <div className="sticky top-0 h-screen">{navContent}</div>
@@ -130,20 +130,20 @@ export const Layout: React.FC = () => {
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-20 h-12 bg-white/95 backdrop-blur border-b border-border-subtle px-3.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+        <header className="sticky top-0 z-20 min-h-12 py-1.5 bg-white/95 backdrop-blur border-b border-border-subtle px-3 sm:px-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-1 min-w-0">
             <button
               onClick={() => setMobileNav(true)}
-              className="lg:hidden p-1.5 rounded-lg hover:bg-surface-muted text-ink"
+              className="lg:hidden p-1.5 rounded-lg hover:bg-surface-muted text-ink shrink-0"
               aria-label="Open menu"
             >
               <Menu className="w-5 h-5" />
             </button>
             <button
               onClick={() => setSearchOpen(true)}
-              className="flex items-center gap-2 h-8 px-3 rounded-full border border-border bg-surface-subtle text-xs text-muted hover:border-brand transition-colors w-52 sm:w-72"
+              className="flex items-center gap-2 h-8 px-3 rounded-full border border-border bg-surface-subtle text-xs text-muted hover:border-brand transition-colors flex-1 min-w-0 max-w-xs"
             >
-              <Search className="w-3.5 h-3.5" />
+              <Search className="w-3.5 h-3.5 shrink-0" />
               <span className="flex-1 text-left truncate">Search companies, people, deals...</span>
               <kbd className="hidden sm:inline px-1.5 py-0.5 text-[10px] font-bold bg-white border border-border rounded">
                 Ctrl+K
@@ -152,22 +152,23 @@ export const Layout: React.FC = () => {
           </div>
 
           {user?.role === 'SUPER_ADMIN' ? (
-            <div className="flex items-center gap-0.5 bg-surface-muted p-0.5 rounded-full border border-border-subtle">
+            <div className="flex items-center gap-0.5 bg-surface-muted p-0.5 rounded-full border border-border-subtle shrink-0">
               {[
-                { val: null, label: 'All' },
-                { val: 3, label: 'Earthfoam (Export)' },
-                { val: 7, label: 'Earthfoam (Retail)' },
+                { val: null, label: 'All', short: 'All' },
+                { val: 3, label: 'Earthfoam (Export)', short: 'Export' },
+                { val: 7, label: 'Earthfoam (Retail)', short: 'Retail' },
               ].map((opt) => (
                 <button
                   key={String(opt.val)}
                   onClick={() => setDivision(opt.val)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                  className={`px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap ${
                     division === opt.val
                       ? 'bg-brand-solid text-white'
                       : 'text-muted hover:text-ink'
                   }`}
                 >
-                  {opt.label}
+                  <span className="sm:hidden">{opt.short}</span>
+                  <span className="hidden sm:inline">{opt.label}</span>
                 </button>
               ))}
             </div>
