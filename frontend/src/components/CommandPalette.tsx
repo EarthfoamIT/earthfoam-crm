@@ -127,6 +127,31 @@ function saveRecent(item: RecentItem) {
   }
 }
 
+const HighlightText: React.FC<{ text: string; query: string }> = ({ text, query }) => {
+  const q = query.trim();
+  if (!q || !text) return <>{text}</>;
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const parts = text.split(new RegExp(`(${escaped})`, 'gi'));
+  if (parts.length === 1) return <>{text}</>;
+  const lowerQ = q.toLowerCase();
+  return (
+    <>
+      {parts.map((part, i) =>
+        part.toLowerCase() === lowerQ ? (
+          <mark
+            key={i}
+            className="bg-[#FDE4DC] text-ink font-extrabold rounded-[3px] px-0.5"
+          >
+            {part}
+          </mark>
+        ) : (
+          <React.Fragment key={i}>{part}</React.Fragment>
+        ),
+      )}
+    </>
+  );
+};
+
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
@@ -148,6 +173,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const lastNavWasKeyboardRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -331,6 +357,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
   }, [query, recents, results, navigate, onClose]);
 
   useEffect(() => {
+    itemRefs.current = itemRefs.current.slice(0, flatItems.length);
     setActiveIndex(0);
   }, [flatItems.length, query]);
 
@@ -339,27 +366,38 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
     if (el) el.scrollIntoView({ block: 'nearest' });
   }, [activeIndex]);
 
+  const handlePaletteKey = (e: React.KeyboardEvent | KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();
+      lastNavWasKeyboardRef.current = true;
+      setActiveIndex((prev) => (flatItems.length ? (prev + 1) % flatItems.length : 0));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      lastNavWasKeyboardRef.current = true;
+      setActiveIndex((prev) =>
+        flatItems.length ? (prev - 1 + flatItems.length) % flatItems.length : 0,
+      );
+    } else if (e.key === 'Enter' && flatItems[activeIndex]) {
+      e.preventDefault();
+      e.stopPropagation();
+      flatItems[activeIndex].onSelect();
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setActiveIndex((prev) => (flatItems.length ? (prev + 1) % flatItems.length : 0));
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setActiveIndex((prev) =>
-          flatItems.length ? (prev - 1 + flatItems.length) % flatItems.length : 0,
-        );
-      } else if (e.key === 'Enter' && flatItems[activeIndex]) {
-        e.preventDefault();
-        flatItems[activeIndex].onSelect();
-      }
+      if (e.target === inputRef.current) return;
+      handlePaletteKey(e);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [open, flatItems, activeIndex, onClose]);
 
   if (!open) return null;
@@ -381,6 +419,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handlePaletteKey}
             placeholder="Search companies, people, deals, emails, countries, or jump..."
             className="w-full bg-transparent text-xs text-ink placeholder:text-muted focus:outline-none"
           />
@@ -400,7 +439,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
         </div>
 
         {/* Results */}
-        <div className="max-h-[55vh] overflow-y-auto p-2 space-y-0.5">
+        <div
+          className="max-h-[55vh] overflow-y-auto p-2 space-y-0.5"
+          onMouseMove={() => {
+            lastNavWasKeyboardRef.current = false;
+          }}
+        >
           {flatItems.length === 0 ? (
             <div className="py-10 text-center text-xs text-muted">
               {loading ? 'Searching CRM...' : `No matches for "${query.trim()}"`}
@@ -434,10 +478,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
                       itemRefs.current[idx] = el;
                     }}
                     type="button"
-                    onMouseEnter={() => setActiveIndex(idx)}
+                    onMouseEnter={() => {
+                      if (!lastNavWasKeyboardRef.current) setActiveIndex(idx);
+                    }}
                     onClick={item.onSelect}
                     className={`w-full text-left py-2 px-2.5 rounded-xl flex items-center justify-between gap-2.5 transition-colors ${
-                      isActive ? 'bg-brand-bg/70' : 'hover:bg-surface-muted'
+                      isActive
+                        ? 'bg-brand-bg ring-1 ring-[#EA805C]/40'
+                        : 'hover:bg-surface-muted'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -445,15 +493,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
                         {item.icon}
                       </div>
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-ink truncate">{item.label}</div>
+                        <div className="text-xs font-bold text-ink truncate">
+                          <HighlightText text={item.label} query={query} />
+                        </div>
                         {item.sub ? (
-                          <div className="text-[11px] text-muted truncate">{item.sub}</div>
+                          <div className="text-[11px] text-muted truncate">
+                            <HighlightText text={item.sub} query={query} />
+                          </div>
                         ) : null}
                       </div>
                     </div>
-                    {item.badge ? (
-                      <StatusChip label={item.badge} tone={item.badgeTone || 'neutral'} />
-                    ) : null}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {item.badge ? (
+                        <StatusChip label={item.badge} tone={item.badgeTone || 'neutral'} />
+                      ) : null}
+                      {isActive ? (
+                        <span className="text-[10px] font-bold text-brand-text bg-white border border-[#EA805C]/30 rounded px-1.5 py-0.5">
+                          ↵
+                        </span>
+                      ) : null}
+                    </div>
                   </button>
                 </React.Fragment>
               );
