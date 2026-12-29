@@ -35,14 +35,16 @@ export const EmailsPage: React.FC = () => {
 
   const [companyId, setCompanyId] = useState<string>(() => searchParams.get('companyId') || '');
   const [repId, setRepId] = useState<string>('');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(() => searchParams.get('q') || '');
   const [onlyPinned, setOnlyPinned] = useState(false);
   const [onlyAttachments, setOnlyAttachments] = useState(false);
   const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
 
   useEffect(() => {
     const cid = searchParams.get('companyId');
+    const q = searchParams.get('q');
     if (cid !== null) setCompanyId(cid);
+    if (q !== null) setSearch(q);
   }, [searchParams]);
 
   const { data: companies = [] } = useQuery({

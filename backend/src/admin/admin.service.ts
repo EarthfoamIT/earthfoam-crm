@@ -324,40 +324,71 @@ export class AdminService {
 
   async globalSearch(user: CrmAuthUser, rawQuery: string) {
     const q = String(rawQuery || '').trim();
-    if (!q) return { companies: [], contacts: [], opportunities: [] };
+    if (!q) return { companies: [], contacts: [], opportunities: [], emails: [], places: [] };
     const like = `%${q}%`;
     const compVis = buildCompanyVisibilityWhere(user, 'c', null);
     const oppVis = buildOpportunityVisibilityWhere(user, 'o', 'c', null);
 
-    const [companies, contacts, opportunities] = await Promise.all([
+    const [companies, contacts, opportunities, emails, countries, regions] = await Promise.all([
       this.db.query(
-        `SELECT c.id, c.name, c.city, c.country, c.customer_type
+        `SELECT c.id, c.name, c.city, c.country, c.region, c.customer_type, c.erp_customer_code
          FROM crm_companies c
-         WHERE ${compVis.sql} AND (c.name LIKE ? OR c.city LIKE ? OR c.country LIKE ?)
+         WHERE ${compVis.sql}
+           AND (c.name LIKE ? OR c.city LIKE ? OR c.country LIKE ? OR c.region LIKE ? OR c.erp_customer_code LIKE ? OR c.email_domains LIKE ?)
          ORDER BY c.name ASC LIMIT 6`,
-        [...compVis.params, like, like, like],
+        [...compVis.params, like, like, like, like, like, like],
       ),
       this.db.query(
-        `SELECT ct.id, ct.full_name, ct.email, ct.company_id, c.name AS company_name
+        `SELECT ct.id, ct.full_name, ct.email, ct.phone, ct.company_id, c.name AS company_name
          FROM crm_contacts ct
          LEFT JOIN crm_companies c ON c.id = ct.company_id AND c.deleted_at IS NULL
          WHERE ct.deleted_at IS NULL AND (ct.company_id IS NULL OR (${compVis.sql}))
-           AND (ct.full_name LIKE ? OR ct.email LIKE ?)
+           AND (ct.full_name LIKE ? OR ct.email LIKE ? OR ct.phone LIKE ?)
          ORDER BY ct.full_name ASC LIMIT 6`,
-        [...compVis.params, like, like],
+        [...compVis.params, like, like, like],
       ),
       this.db.query(
-        `SELECT o.id, o.title, o.amount, o.currency, c.name AS company_name, s.stage_name
+        `SELECT o.id, o.title, o.amount, o.currency, o.amount_usd, o.win_probability, c.name AS company_name, s.stage_name
          FROM crm_opportunities o
          LEFT JOIN crm_companies c ON c.id = o.company_id
          LEFT JOIN crm_pipeline_stages s ON s.id = o.stage_id
-         WHERE ${oppVis.sql} AND (o.title LIKE ? OR c.name LIKE ?)
+         WHERE ${oppVis.sql} AND (o.title LIKE ? OR c.name LIKE ? OR s.stage_name LIKE ?)
          ORDER BY o.id DESC LIMIT 6`,
-        [...oppVis.params, like, like],
+        [...oppVis.params, like, like, like],
+      ),
+      this.db.query(
+        `SELECT e.id, e.company_id, e.subject, e.from_email, e.sent_at, c.name AS company_name
+         FROM crm_emails e
+         INNER JOIN crm_companies c ON c.id = e.company_id
+         WHERE ${compVis.sql}
+           AND (e.subject LIKE ? OR e.snippet LIKE ? OR e.from_email LIKE ? OR c.name LIKE ?)
+         ORDER BY e.sent_at DESC LIMIT 5`,
+        [...compVis.params, like, like, like, like],
+      ),
+      this.db.query<any[]>(
+        `SELECT c.country AS label, c.region AS sub, COUNT(*) AS count
+         FROM crm_companies c
+         WHERE ${compVis.sql} AND c.country IS NOT NULL AND c.country <> '' AND c.country LIKE ?
+         GROUP BY c.country, c.region
+         ORDER BY count DESC LIMIT 4`,
+        [...compVis.params, like],
+      ),
+      this.db.query<any[]>(
+        `SELECT c.region AS label, COUNT(*) AS count
+         FROM crm_companies c
+         WHERE ${compVis.sql} AND c.region IS NOT NULL AND c.region <> '' AND c.region LIKE ?
+         GROUP BY c.region
+         ORDER BY count DESC LIMIT 3`,
+        [...compVis.params, like],
       ),
     ]);
 
-    return { companies, contacts, opportunities };
+    const places = [
+      ...regions.map((r) => ({ kind: 'region', label: r.label, sub: 'Region', count: Number(r.count || 0) })),
+      ...countries.map((c) => ({ kind: 'country', label: c.label, sub: c.sub || 'Country', count: Number(c.count || 0) })),
+    ];
+
+    return { companies, contacts, opportunities, emails, places };
   }
 
   async getViewPrefs(userId: number, screenKey: string) {

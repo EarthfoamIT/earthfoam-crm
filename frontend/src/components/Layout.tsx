@@ -15,8 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { Modal, StatusChip } from '@/components/ui';
-import api from '@/lib/api';
+import { StatusChip } from '@/components/ui';
+import { CommandPalette } from '@/components/CommandPalette';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
@@ -34,12 +34,6 @@ export const Layout: React.FC = () => {
   const navigate = useNavigate();
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<{
-    companies: any[];
-    contacts: any[];
-    opportunities: any[];
-  }>({ companies: [], contacts: [], opportunities: [] });
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -51,20 +45,6 @@ export const Layout: React.FC = () => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-
-  useEffect(() => {
-    if (!searchOpen || !searchQuery.trim()) {
-      setSearchResults({ companies: [], contacts: [], opportunities: [] });
-      return;
-    }
-    const timer = setTimeout(() => {
-      api
-        .get(`/search?q=${encodeURIComponent(searchQuery.trim())}`)
-        .then((res) => setSearchResults(res.data || { companies: [], contacts: [], opportunities: [] }))
-        .catch(() => {});
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [searchOpen, searchQuery]);
 
   const navContent = (
     <div className="flex flex-col h-full">
@@ -199,100 +179,7 @@ export const Layout: React.FC = () => {
         </main>
       </div>
 
-      {/* Cmd+K Search Modal */}
-      <Modal
-        open={searchOpen}
-        onClose={() => setSearchOpen(false)}
-        title="Quick Search"
-        maxWidth="md"
-      >
-        <div className="space-y-3">
-          <div className="flex items-center gap-2 rounded-xl border border-border px-3 h-9 bg-surface-subtle focus-within:border-brand">
-            <Search className="w-4 h-4 text-muted" />
-            <input
-              autoFocus
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search companies, contacts, or opportunities..."
-              className="w-full bg-transparent text-xs focus:outline-none"
-            />
-          </div>
-          <div className="max-h-80 overflow-y-auto space-y-3">
-            {searchResults.companies.length > 0 ? (
-              <div>
-                <div className="text-[10px] font-bold uppercase text-muted mb-1">Companies</div>
-                {searchResults.companies.map((c) => (
-                  <button
-                    key={`c-${c.id}`}
-                    onClick={() => {
-                      setSearchOpen(false);
-                      navigate(`/companies?open=${c.id}`);
-                    }}
-                    className="w-full text-left py-1.5 px-2 hover:bg-surface-muted rounded-lg flex items-center justify-between gap-2"
-                  >
-                    <div>
-                      <div className="text-xs font-bold text-ink">{c.name}</div>
-                      <div className="text-[11px] text-muted">
-                        {[c.city, c.country].filter(Boolean).join(' · ')}
-                      </div>
-                    </div>
-                    <StatusChip label={c.customer_type} tone="brand" />
-                  </button>
-                ))}
-              </div>
-            ) : null}
-
-            {searchResults.contacts.length > 0 ? (
-              <div>
-                <div className="text-[10px] font-bold uppercase text-muted mb-1">People</div>
-                {searchResults.contacts.map((ct) => (
-                  <button
-                    key={`ct-${ct.id}`}
-                    onClick={() => {
-                      setSearchOpen(false);
-                      navigate(ct.company_id ? `/companies?open=${ct.company_id}` : '/people');
-                    }}
-                    className="w-full text-left py-1.5 px-2 hover:bg-surface-muted rounded-lg flex items-center justify-between gap-2"
-                  >
-                    <div>
-                      <div className="text-xs font-bold text-ink">{ct.full_name}</div>
-                      <div className="text-[11px] text-muted">
-                        {[ct.email, ct.company_name].filter(Boolean).join(' · ')}
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-
-            {searchResults.opportunities.length > 0 ? (
-              <div>
-                <div className="text-[10px] font-bold uppercase text-muted mb-1">Opportunities</div>
-                {searchResults.opportunities.map((op) => (
-                  <button
-                    key={`op-${op.id}`}
-                    onClick={() => {
-                      setSearchOpen(false);
-                      navigate('/opportunities');
-                    }}
-                    className="w-full text-left py-1.5 px-2 hover:bg-surface-muted rounded-lg flex items-center justify-between gap-2"
-                  >
-                    <div>
-                      <div className="text-xs font-bold text-ink">{op.title}</div>
-                      <div className="text-[11px] text-muted">
-                        {op.company_name} · {op.stage_name}
-                      </div>
-                    </div>
-                    <span className="text-xs font-bold text-ink">
-                      {op.currency} {Number(op.amount).toLocaleString()}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        </div>
-      </Modal>
+      <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>
   );
 };
