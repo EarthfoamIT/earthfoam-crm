@@ -480,8 +480,8 @@ export class AdminService {
         c.region,
         mc.alpha3,
         COUNT(DISTINCT c.id) AS company_count,
-        SUM(CASE WHEN c.customer_type = 'POTENTIAL' THEN 1 ELSE 0 END) AS potential_count,
-        SUM(CASE WHEN c.customer_type = 'CURRENT' THEN 1 ELSE 0 END) AS current_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'POTENTIAL' THEN c.id END) AS potential_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'CURRENT' THEN c.id END) AS current_count,
         COUNT(DISTINCT CASE WHEN o.status = 'OPEN' AND o.deleted_at IS NULL THEN o.id END) AS open_opp_count,
         COALESCE(SUM(CASE WHEN o.status = 'OPEN' AND o.deleted_at IS NULL THEN o.amount_usd ELSE 0 END), 0) AS open_opp_usd
        FROM crm_companies c
@@ -491,6 +491,37 @@ export class AdminService {
        GROUP BY c.country, c.region, mc.alpha3
        ORDER BY company_count DESC`,
       compVis.params,
+    );
+
+    const byRegion = await this.db.query<any[]>(
+      `SELECT
+        c.region,
+        COUNT(DISTINCT c.id) AS company_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'CURRENT' THEN c.id END) AS current_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'SAMPLE' THEN c.id END) AS sample_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'POTENTIAL' THEN c.id END) AS potential_count,
+        COUNT(DISTINCT CASE WHEN o.status = 'OPEN' AND o.deleted_at IS NULL THEN o.id END) AS open_opp_count,
+        COALESCE(SUM(CASE WHEN o.status = 'OPEN' AND o.deleted_at IS NULL THEN o.amount_usd ELSE 0 END), 0) AS open_opp_usd
+       FROM crm_companies c
+       LEFT JOIN crm_opportunities o ON o.company_id = c.id
+       WHERE ${compVis.sql} AND c.region IS NOT NULL AND c.region <> ''
+       GROUP BY c.region
+       ORDER BY company_count DESC`,
+      compVis.params,
+    );
+
+    const byCloseMonth = await this.db.query<any[]>(
+      `SELECT
+        COALESCE(DATE_FORMAT(o.expected_close_date, '%Y-%m'), 'NO_DATE') AS month_key,
+        COUNT(*) AS deal_count,
+        COALESCE(SUM(o.amount_usd), 0) AS total_usd,
+        COALESCE(SUM(o.amount_usd * o.win_probability / 100), 0) AS weighted_usd
+       FROM crm_opportunities o
+       LEFT JOIN crm_companies c ON c.id = o.company_id
+       WHERE ${oppVis.sql} AND o.status = 'OPEN'
+       GROUP BY COALESCE(DATE_FORMAT(o.expected_close_date, '%Y-%m'), 'NO_DATE')
+       ORDER BY (month_key = 'NO_DATE') ASC, month_key ASC`,
+      oppVis.params,
     );
 
     const byStage = await this.db.query<any[]>(
@@ -509,6 +540,6 @@ export class AdminService {
       oppVis.params,
     );
 
-    return { companyStats, oppStats, byCountry, byStage };
+    return { companyStats, oppStats, byCountry, byRegion, byStage, byCloseMonth };
   }
 }

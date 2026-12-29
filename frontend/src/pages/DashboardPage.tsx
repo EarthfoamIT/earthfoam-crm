@@ -1,15 +1,26 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { Globe, Building2, TrendingUp, DollarSign } from 'lucide-react';
+import { Globe, Building2, TrendingUp, DollarSign, CalendarCheck } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Card, StatusChip } from '@/components/ui';
 import { WorldMapCard } from '@/components/WorldMapCard';
 
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatCloseMonth(monthKey: string): string {
+  if (!monthKey || monthKey === 'NO_DATE') return 'No Close Date';
+  const [y, m] = monthKey.split('-');
+  const idx = Number(m) - 1;
+  if (!y || idx < 0 || idx > 11) return monthKey;
+  return `${MONTH_NAMES[idx]} ${y}`;
+}
+
 export const DashboardPage: React.FC = () => {
   const { division } = useAuth();
   const navigate = useNavigate();
+  const [breakdownView, setBreakdownView] = useState<'region' | 'country'>('region');
 
   const { data, isLoading } = useQuery({
     queryKey: ['dashboard-summary', division],
@@ -22,6 +33,8 @@ export const DashboardPage: React.FC = () => {
 
   const cs = data?.companyStats || {};
   const os = data?.oppStats || {};
+  const byCloseMonth: any[] = data?.byCloseMonth || [];
+  const maxMonthTotal = Math.max(1, ...byCloseMonth.map((m) => Number(m.total_usd || 0)));
 
   return (
     <div className="space-y-3">
@@ -107,28 +120,73 @@ export const DashboardPage: React.FC = () => {
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-        <Card title="Accounts by Country" subtitle="Click a country to view its accounts">
-          <div className="divide-y divide-border-subtle max-h-64 overflow-y-auto">
-            {(data?.byCountry || []).map((row: any) => (
-              <button
-                key={row.country}
-                onClick={() => navigate(`/companies?country=${encodeURIComponent(row.country)}`)}
-                className="w-full py-2 px-2 flex items-center justify-between hover:bg-surface-muted rounded-lg text-left"
-              >
-                <div>
-                  <div className="text-xs font-bold text-ink">
-                    {row.country}{' '}
-                    <span className="text-[11px] font-normal text-muted">({row.alpha3 || '—'})</span>
-                  </div>
-                  <div className="text-[11px] text-muted">{row.region}</div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <StatusChip label={`${row.current_count} Current`} tone="success" />
-                  <StatusChip label={`${row.potential_count} Potential`} tone="brand" />
-                </div>
-              </button>
-            ))}
-          </div>
+        <Card
+          title="Expected Wins by Close Month"
+          subtitle="Open opportunities grouped by expected close date (USD)"
+          headerAction={
+            <div className="flex items-center gap-3 text-[10px] text-muted">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#FDE4DC] border border-[#EA805C]/40 inline-block" />
+                Total Pipeline
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#EA805C] inline-block" />
+                Weighted Win
+              </span>
+            </div>
+          }
+        >
+          {byCloseMonth.length === 0 ? (
+            <div className="py-8 text-center text-xs text-muted">
+              <CalendarCheck className="w-6 h-6 mx-auto mb-1.5 text-muted/60" />
+              No open opportunities to forecast yet.
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+              {byCloseMonth.map((row: any) => {
+                const total = Number(row.total_usd || 0);
+                const weighted = Math.round(Number(row.weighted_usd || 0));
+                const totalPct = Math.min(100, Math.round((total / maxMonthTotal) * 100));
+                const weightedPct = Math.min(100, Math.round((weighted / maxMonthTotal) * 100));
+                return (
+                  <button
+                    key={row.month_key}
+                    onClick={() => navigate('/opportunities')}
+                    className="w-full p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle text-left transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-ink">
+                          {formatCloseMonth(row.month_key)}
+                        </span>
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-white border border-border-subtle text-muted">
+                          {row.deal_count} {Number(row.deal_count) === 1 ? 'deal' : 'deals'}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-xs font-extrabold text-ink">
+                          ${total.toLocaleString()}
+                        </span>
+                        <span className="text-[10px] text-muted ml-2">
+                          Weighted: ${weighted.toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="relative h-2 w-full rounded-full bg-white border border-border-subtle overflow-hidden">
+                      <div
+                        className="absolute inset-y-0 left-0 rounded-full bg-[#FDE4DC]"
+                        style={{ width: `${totalPct}%` }}
+                      />
+                      <div
+                        className="absolute inset-y-0 left-0 rounded-full bg-[#EA805C]"
+                        style={{ width: `${weightedPct}%` }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </Card>
 
         <Card title="Pipeline by Stage" subtitle="Open opportunities normalized in USD">
@@ -150,6 +208,92 @@ export const DashboardPage: React.FC = () => {
           </div>
         </Card>
       </div>
+
+      {/* Moved down: Accounts Breakdown with By Region / By Country toggle */}
+      <Card
+        title={breakdownView === 'region' ? 'Accounts by Region' : 'Accounts by Country'}
+        subtitle={
+          breakdownView === 'region'
+            ? 'Click a region to filter accounts'
+            : 'Click a country to view its accounts'
+        }
+        headerAction={
+          <div className="inline-flex rounded-lg bg-surface-subtle p-0.5 border border-border-subtle">
+            <button
+              type="button"
+              onClick={() => setBreakdownView('region')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                breakdownView === 'region'
+                  ? 'bg-white text-ink shadow-sm'
+                  : 'text-muted hover:text-ink'
+              }`}
+            >
+              By Region
+            </button>
+            <button
+              type="button"
+              onClick={() => setBreakdownView('country')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                breakdownView === 'country'
+                  ? 'bg-white text-ink shadow-sm'
+                  : 'text-muted hover:text-ink'
+              }`}
+            >
+              By Country
+            </button>
+          </div>
+        }
+      >
+        {breakdownView === 'region' ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+            {(data?.byRegion || []).map((row: any) => (
+              <button
+                key={row.region}
+                onClick={() => navigate(`/companies?region=${encodeURIComponent(row.region)}`)}
+                className="p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle text-left flex items-center justify-between gap-2 transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-ink truncate">{row.region}</div>
+                  <div className="text-[11px] text-muted">
+                    {row.company_count} accounts
+                    {Number(row.open_opp_usd || 0) > 0
+                      ? ` · $${Math.round(Number(row.open_opp_usd)).toLocaleString()} open`
+                      : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <StatusChip label={`${row.current_count} Cur`} tone="success" />
+                  <StatusChip label={`${row.potential_count} Pot`} tone="brand" />
+                </div>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-72 overflow-y-auto pr-1">
+            {(data?.byCountry || []).map((row: any) => (
+              <button
+                key={row.country}
+                onClick={() => navigate(`/companies?country=${encodeURIComponent(row.country)}`)}
+                className="p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle text-left flex items-center justify-between gap-2 transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-ink truncate">
+                    {row.country}{' '}
+                    <span className="text-[11px] font-normal text-muted">
+                      ({row.alpha3 || '—'})
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-muted truncate">{row.region}</div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <StatusChip label={`${row.current_count} Cur`} tone="success" />
+                  <StatusChip label={`${row.potential_count} Pot`} tone="brand" />
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </Card>
     </div>
   );
 };

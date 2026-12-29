@@ -44,8 +44,12 @@ export const CompaniesPage: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>(() => {
+    const initial: ColumnFiltersState = [];
     const c = searchParams.get('country');
-    return c ? [{ id: 'country', value: { selected: [c] } as HeaderFilterValue }] : [];
+    const r = searchParams.get('region');
+    if (c) initial.push({ id: 'country', value: { selected: [c] } as HeaderFilterValue });
+    if (r) initial.push({ id: 'region', value: { selected: [r] } as HeaderFilterValue });
+    return initial;
   });
 
   const getPickValue = (colId: string): string => {
@@ -132,7 +136,9 @@ export const CompaniesPage: React.FC = () => {
 
   useEffect(() => {
     const c = searchParams.get('country');
+    const r = searchParams.get('region');
     if (c !== null) setPickValue('country', c);
+    if (r !== null) setPickValue('region', r);
   }, [searchParams]);
 
   const { data: countries = [] } = useQuery({
