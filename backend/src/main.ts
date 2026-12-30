@@ -8,6 +8,7 @@ import { AppModule } from './app.module';
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   const config = app.get(ConfigService);
+  (app.getHttpAdapter().getInstance() as any).set('trust proxy', 1);
 
   app.use(helmet());
   app.use(
