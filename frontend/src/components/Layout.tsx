@@ -106,7 +106,7 @@ export const Layout: React.FC = () => {
   );
 
   return (
-    <div className="min-h-screen bg-surface flex overflow-x-hidden">
+    <div className="min-h-screen bg-surface flex overflow-x-clip">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:block w-56 shrink-0 bg-white border-r border-border-subtle">
         <div className="sticky top-0 h-screen">{navContent}</div>
