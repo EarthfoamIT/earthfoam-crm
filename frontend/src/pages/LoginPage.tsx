@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { Button, Card } from '@/components/ui';
 import api from '@/lib/api';
@@ -173,6 +173,20 @@ export const LoginPage: React.FC = () => {
                   </div>
                 </div>
               ) : null}
+
+              <div className="pt-2 border-t border-border-subtle flex items-center justify-center gap-3 text-[11px] text-muted">
+                <Link to="/crm-service" className="hover:text-ink">
+                  About CRM
+                </Link>
+                <span>·</span>
+                <Link to="/privacy-policy" className="hover:text-ink">
+                  Privacy Policy
+                </Link>
+                <span>·</span>
+                <Link to="/terms-of-service" className="hover:text-ink">
+                  Terms of Service
+                </Link>
+              </div>
             </form>
           </div>
         </Card>

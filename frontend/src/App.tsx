@@ -12,6 +12,11 @@ import { CampaignsPage } from '@/pages/CampaignsPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { TasksPage } from '@/pages/TasksPage';
 import { EmailsPage } from '@/pages/EmailsPage';
+import {
+  CrmServiceHomePage,
+  PrivacyPolicyPage,
+  TermsOfServicePage,
+} from '@/pages/PublicLegalPages';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -39,6 +44,9 @@ export default function App() {
         <BrowserRouter>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/crm-service" element={<CrmServiceHomePage />} />
+            <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+            <Route path="/terms-of-service" element={<TermsOfServicePage />} />
             <Route
               path="/"
               element={
