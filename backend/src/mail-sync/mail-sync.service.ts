@@ -548,7 +548,7 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
       const sentAt = dateRaw ? new Date(dateRaw) : msg.internalDate ? new Date(Number(msg.internalDate)) : new Date();
       const snippet = String(msg.snippet || bodyText || subject).slice(0, 480);
 
-      const [res]: any = await this.db.execute(
+      const res: any = await this.db.execute(
         `INSERT IGNORE INTO crm_emails
           (rfc_message_id, thread_key, company_id, contact_id, mail_account_id, direction,
            from_email, to_emails, cc_emails, subject, snippet, body_text, has_attachments, sent_at)
@@ -686,7 +686,7 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
 
               const snippet = (bodyText || env?.subject || '').slice(0, 480);
 
-              const [res]: any = await this.db.execute(
+              const res: any = await this.db.execute(
                 `INSERT IGNORE INTO crm_emails
                   (rfc_message_id, thread_key, company_id, contact_id, mail_account_id, direction,
                    from_email, to_emails, subject, snippet, body_text, has_attachments, sent_at)

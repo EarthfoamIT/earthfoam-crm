@@ -17,7 +17,8 @@ export class DbService implements OnModuleDestroy {
       connectionLimit: 10,
       timezone: 'Z',
       dateStrings: true,
-    });
+      allowPublicKeyRetrieval: true,
+    } as any);
   }
 
   async query<T = RowDataPacket[]>(sql: string, params: any[] = []): Promise<T> {

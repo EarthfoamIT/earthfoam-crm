@@ -1182,7 +1182,7 @@ export class CompaniesService {
       );
       action = 'updated';
     } else {
-      const [ins]: any = await this.db.execute(
+      const ins: any = await this.db.execute(
         `INSERT INTO crm_companies
           (erp_company_id, erp_customer_id, erp_customer_code, name, normalized_name, customer_type,
            address, city, country, region, email_domains, visibility, lead_source,
