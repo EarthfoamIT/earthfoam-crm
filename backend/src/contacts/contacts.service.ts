@@ -28,8 +28,20 @@ export class ContactsService {
 
     if (query.search) {
       const q = `%${query.search.trim()}%`;
-      clauses.push(`(ct.full_name LIKE ? OR ct.email LIKE ? OR ct.title LIKE ? OR c.name LIKE ?)`);
-      params.push(q, q, q, q);
+      clauses.push(
+        `(ct.full_name LIKE ? OR ct.email LIKE ? OR ct.title LIKE ? OR c.name LIKE ? OR sp.full_name LIKE ? OR ah.full_name LIKE ?)`,
+      );
+      params.push(q, q, q, q, q, q);
+    }
+
+    if (query.salesPersonId) {
+      clauses.push(`c.sales_person_id = ?`);
+      params.push(Number(query.salesPersonId));
+    }
+
+    if (query.accountHolderId) {
+      clauses.push(`c.account_holder_id = ?`);
+      params.push(Number(query.accountHolderId));
     }
 
     const countries = splitCsv(query.country);
@@ -54,6 +66,10 @@ export class ContactsService {
       `SELECT
         ct.*,
         c.name AS company_name,
+        c.sales_person_id AS sales_person_id,
+        sp.full_name AS sales_person_name,
+        c.account_holder_id AS account_holder_id,
+        ah.full_name AS account_holder_name,
         COALESCE(c.customer_type, 'POTENTIAL') AS customer_type,
         COALESCE(c.country, ct.country) AS effective_country,
         COALESCE(c.region, ct.region) AS effective_region,
@@ -69,6 +85,8 @@ export class ContactsService {
           AND NOT EXISTS (SELECT 1 FROM crm_emails e2 WHERE e2.contact_id = ct.id AND DATE(e2.sent_at) = DATE(a.created_at)))) AS interactive_days
        FROM crm_contacts ct
        LEFT JOIN crm_companies c ON c.id = ct.company_id AND c.deleted_at IS NULL
+       LEFT JOIN crm_users sp ON sp.id = c.sales_person_id
+       LEFT JOIN crm_users ah ON ah.id = c.account_holder_id
        LEFT JOIN crm_users u ON u.id = ct.owner_id
        WHERE ${clauses.join(' AND ')}
        ORDER BY ct.updated_at DESC, ct.id DESC

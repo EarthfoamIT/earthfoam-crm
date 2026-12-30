@@ -48,10 +48,18 @@ export class CompaniesService {
     const clauses = [vis.sql];
     const params = [...vis.params];
 
-    if (query.search) {
-      const q = `%${query.search.trim()}%`;
-      clauses.push(`(c.name LIKE ? OR c.city LIKE ? OR c.country LIKE ? OR c.erp_customer_code LIKE ?)`);
-      params.push(q, q, q, q);
+    const searchTerm = query.search ? query.search.trim() : '';
+    const selectParams: any[] = [];
+    let matchedContactsSelect = 'NULL AS matched_contacts';
+
+    if (searchTerm) {
+      const q = `%${searchTerm}%`;
+      clauses.push(
+        `(c.name LIKE ? OR c.city LIKE ? OR c.country LIKE ? OR c.erp_customer_code LIKE ? OR EXISTS (SELECT 1 FROM crm_contacts ct WHERE ct.company_id = c.id AND ct.deleted_at IS NULL AND (ct.full_name LIKE ? OR ct.email LIKE ?)))`,
+      );
+      params.push(q, q, q, q, q, q);
+      matchedContactsSelect = `(SELECT GROUP_CONCAT(ct.full_name ORDER BY ct.id SEPARATOR ', ') FROM crm_contacts ct WHERE ct.company_id = c.id AND ct.deleted_at IS NULL AND (ct.full_name LIKE ? OR ct.email LIKE ?)) AS matched_contacts`;
+      selectParams.push(q, q);
     }
 
     const regions = splitCsv(query.region);
@@ -83,6 +91,7 @@ export class CompaniesService {
         sp.full_name AS sales_person_name,
         ah.full_name AS account_holder_name,
         t.name AS team_name,
+        ${matchedContactsSelect},
         (SELECT COUNT(*) FROM crm_contacts ct WHERE ct.company_id = c.id AND ct.deleted_at IS NULL) AS contact_count,
         (SELECT COUNT(*) FROM crm_opportunities op WHERE op.company_id = c.id AND op.deleted_at IS NULL AND op.status = 'OPEN') AS open_opp_count,
         (SELECT COALESCE(SUM(op.amount_usd), 0) FROM crm_opportunities op WHERE op.company_id = c.id AND op.deleted_at IS NULL AND op.status = 'OPEN') AS open_opp_usd,
@@ -104,7 +113,7 @@ export class CompaniesService {
       LIMIT 5000
     `;
 
-    const rows = await this.db.query<any[]>(sql, params);
+    const rows = await this.db.query<any[]>(sql, [...selectParams, ...params]);
     const nowMs = Date.now();
     return rows.map((r) => ({
       ...r,

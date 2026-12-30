@@ -16,20 +16,25 @@ export const PeoplePage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
 
-  const countryFilter = (() => {
-    const entry = columnFilters.find((f) => f.id === 'effective_country');
+  const getPickValue = (colId: string): string => {
+    const entry = columnFilters.find((f) => f.id === colId);
     const sel = (entry?.value as HeaderFilterValue | undefined)?.selected;
     return sel && sel.length === 1 ? sel[0] : '';
-  })();
+  };
 
-  const setCountryFilter = (val: string) => {
+  const setPickValue = (colId: string, val: string) => {
     setColumnFilters((prev) => {
-      const rest = prev.filter((f) => f.id !== 'effective_country');
-      return val
-        ? [...rest, { id: 'effective_country', value: { selected: [val] } as HeaderFilterValue }]
-        : rest;
+      const rest = prev.filter((f) => f.id !== colId);
+      return val ? [...rest, { id: colId, value: { selected: [val] } as HeaderFilterValue }] : rest;
     });
   };
+
+  const countryFilter = getPickValue('effective_country');
+  const setCountryFilter = (val: string) => setPickValue('effective_country', val);
+  const salesPersonFilter = getPickValue('sales_person_name');
+  const setSalesPersonFilter = (val: string) => setPickValue('sales_person_name', val);
+  const accountHolderFilter = getPickValue('account_holder_name');
+  const setAccountHolderFilter = (val: string) => setPickValue('account_holder_name', val);
   const [addMode, setAddMode] = useState<null | 'quick' | 'full'>(null);
   const [editingContact, setEditingContact] = useState<any | null>(null);
   const [saving, setSaving] = useState(false);
@@ -58,6 +63,11 @@ export const PeoplePage: React.FC = () => {
       (await api.get(`/companies${division ? `?division=${division}` : ''}`)).data,
   });
 
+  const { data: users = [] } = useQuery({
+    queryKey: ['crm-users'],
+    queryFn: async () => (await api.get('/users')).data,
+  });
+
   const { data: contacts = [], isLoading } = useQuery({
     queryKey: ['contacts', division, search],
     queryFn: async () => {
@@ -75,6 +85,10 @@ export const PeoplePage: React.FC = () => {
   const companyOptions = useMemo(
     () => companies.map((c: any) => ({ value: String(c.id), label: c.name, sublabel: c.country })),
     [companies],
+  );
+  const userNameOptions = useMemo(
+    () => users.map((u: any) => ({ value: u.full_name, label: u.full_name, sublabel: u.email })),
+    [users],
   );
 
   const columns = useMemo<ColumnDef<any, any>[]>(
@@ -106,6 +120,18 @@ export const PeoplePage: React.FC = () => {
         cell: ({ getValue }) => (
           <StatusChip label={String(getValue() || 'POTENTIAL')} tone={customerTypeTone(getValue())} />
         ),
+      },
+      {
+        id: 'sales_person_name',
+        accessorKey: 'sales_person_name',
+        header: 'Sales Person',
+        cell: ({ getValue }) => getValue() || '—',
+      },
+      {
+        id: 'account_holder_name',
+        accessorKey: 'account_holder_name',
+        header: 'Account Holder',
+        cell: ({ getValue }) => getValue() || '—',
       },
       { id: 'email', accessorKey: 'email', header: 'Email', cell: ({ getValue }) => getValue() || '—' },
       { id: 'phone', accessorKey: 'phone', header: 'Phone', cell: ({ getValue }) => getValue() || '—' },
@@ -285,8 +311,8 @@ export const PeoplePage: React.FC = () => {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name, email, company..."
-              className="h-7 rounded-full border border-border px-3 text-xs bg-surface-subtle focus:outline-none focus:border-brand w-48"
+              placeholder="Search name, email, company, rep..."
+              className="h-7 rounded-full border border-border px-3 text-xs bg-surface-subtle focus:outline-none focus:border-brand w-52"
             />
             <SearchSelect
               size="sm"
@@ -294,6 +320,22 @@ export const PeoplePage: React.FC = () => {
               onChange={setCountryFilter}
               options={countryOptions}
               placeholder="All Countries"
+              className="w-40"
+            />
+            <SearchSelect
+              size="sm"
+              value={salesPersonFilter}
+              onChange={setSalesPersonFilter}
+              options={userNameOptions}
+              placeholder="All Sales Persons"
+              className="w-40"
+            />
+            <SearchSelect
+              size="sm"
+              value={accountHolderFilter}
+              onChange={setAccountHolderFilter}
+              options={userNameOptions}
+              placeholder="All Account Holders"
               className="w-40"
             />
           </>
@@ -400,6 +442,18 @@ export const PeoplePage: React.FC = () => {
                   options={companyOptions}
                   placeholder="Standalone Exhibition / Individual Lead"
                 />
+                {editingContact.sales_person_name || editingContact.account_holder_name ? (
+                  <div className="mt-2 rounded-lg bg-surface-subtle border border-border-subtle px-2.5 py-1.5 text-[11px] text-muted flex flex-wrap gap-x-4 gap-y-1">
+                    <span>
+                      <strong className="text-ink">Sales Person:</strong>{' '}
+                      {editingContact.sales_person_name || '—'}
+                    </span>
+                    <span>
+                      <strong className="text-ink">Account Holder:</strong>{' '}
+                      {editingContact.account_holder_name || '—'}
+                    </span>
+                  </div>
+                ) : null}
               </div>
             </div>
           </form>

@@ -294,6 +294,11 @@ export const CompaniesPage: React.FC = () => {
             {row.original.erp_customer_id ? (
               <div className="text-[10px] text-muted">ERP ID: {row.original.erp_customer_id}</div>
             ) : null}
+            {row.original.matched_contacts ? (
+              <div className="text-[10px] text-brand-text font-medium">
+                Contact match: {row.original.matched_contacts}
+              </div>
+            ) : null}
           </div>
         ),
       },
@@ -453,6 +458,7 @@ export const CompaniesPage: React.FC = () => {
       setEditMode(false);
       qc.invalidateQueries({ queryKey: ['company-detail', selectedId] });
       qc.invalidateQueries({ queryKey: ['companies'] });
+      qc.invalidateQueries({ queryKey: ['contacts'] });
     } catch (err: any) {
       setFormError(err?.response?.data?.message || 'Failed to update company.');
     } finally {
@@ -589,8 +595,8 @@ export const CompaniesPage: React.FC = () => {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name, city..."
-              className="h-7 rounded-full border border-border px-3 text-xs bg-surface-subtle focus:outline-none focus:border-brand w-40"
+              placeholder="Search company, person, city..."
+              className="h-7 rounded-full border border-border px-3 text-xs bg-surface-subtle focus:outline-none focus:border-brand w-52"
             />
             <SearchSelect
               size="sm"
