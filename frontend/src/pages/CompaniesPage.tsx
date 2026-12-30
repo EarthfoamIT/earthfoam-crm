@@ -205,6 +205,18 @@ export const CompaniesPage: React.FC = () => {
     () => countries.map((c: any) => ({ value: c.country, label: c.country, sublabel: c.region })),
     [countries],
   );
+  const selectedRegions = useMemo(() => {
+    const entry = columnFilters.find((f) => f.id === 'region');
+    const sel = (entry?.value as HeaderFilterValue | undefined)?.selected;
+    return (sel || []).filter((v) => v !== '(Empty)');
+  }, [columnFilters]);
+  const toolbarCountryOptions = useMemo(() => {
+    const list =
+      selectedRegions.length > 0
+        ? countries.filter((c: any) => selectedRegions.includes(c.region))
+        : countries;
+    return list.map((c: any) => ({ value: c.country, label: c.country, sublabel: c.region }));
+  }, [countries, selectedRegions]);
   const userOptions = useMemo(
     () => users.map((u: any) => ({ value: String(u.id), label: u.full_name, sublabel: u.email })),
     [users],
@@ -601,7 +613,29 @@ export const CompaniesPage: React.FC = () => {
             <SearchSelect
               size="sm"
               value={regionFilter}
-              onChange={(val) => setPickValue('region', val)}
+              onChange={(val) => {
+                setColumnFilters((prev) => {
+                  const currentCountryEntry = prev.find((f) => f.id === 'country');
+                  const currentCountrySel = (
+                    currentCountryEntry?.value as HeaderFilterValue | undefined
+                  )?.selected;
+                  const keepCountry =
+                    !val ||
+                    !currentCountrySel ||
+                    currentCountrySel.some((cname) =>
+                      countries.some((c: any) => c.country === cname && c.region === val),
+                    );
+                  const rest = prev.filter(
+                    (f) => f.id !== 'region' && (keepCountry || f.id !== 'country'),
+                  );
+                  if (!keepCountry && searchParams.get('country')) {
+                    setSearchParams({});
+                  }
+                  return val
+                    ? [...rest, { id: 'region', value: { selected: [val] } as HeaderFilterValue }]
+                    : rest;
+                });
+              }}
               options={regionOptions}
               placeholder="All Regions"
               className="w-36"
@@ -613,7 +647,7 @@ export const CompaniesPage: React.FC = () => {
                 setPickValue('country', val);
                 setSearchParams(val ? { country: val } : {});
               }}
-              options={countryOptions}
+              options={toolbarCountryOptions}
               placeholder="All Countries"
               className="w-40"
             />

@@ -29,6 +29,27 @@ export const PeoplePage: React.FC = () => {
     });
   };
 
+  const regionFilter = getPickValue('effective_region');
+  const setRegionFilter = (val: string) => {
+    setColumnFilters((prev) => {
+      const currentCountryEntry = prev.find((f) => f.id === 'effective_country');
+      const currentCountrySel = (
+        currentCountryEntry?.value as HeaderFilterValue | undefined
+      )?.selected;
+      const keepCountry =
+        !val ||
+        !currentCountrySel ||
+        currentCountrySel.some((cname) =>
+          countries.some((c: any) => c.country === cname && c.region === val),
+        );
+      const rest = prev.filter(
+        (f) => f.id !== 'effective_region' && (keepCountry || f.id !== 'effective_country'),
+      );
+      return val
+        ? [...rest, { id: 'effective_region', value: { selected: [val] } as HeaderFilterValue }]
+        : rest;
+    });
+  };
   const countryFilter = getPickValue('effective_country');
   const setCountryFilter = (val: string) => setPickValue('effective_country', val);
   const salesPersonFilter = getPickValue('sales_person_name');
@@ -78,10 +99,26 @@ export const PeoplePage: React.FC = () => {
     },
   });
 
+  const regionOptions = useMemo(() => {
+    const unique = Array.from(new Set(countries.map((c: any) => c.region).filter(Boolean))) as string[];
+    return unique.map((r) => ({ value: r, label: r }));
+  }, [countries]);
   const countryOptions = useMemo(
     () => countries.map((c: any) => ({ value: c.country, label: c.country, sublabel: c.region })),
     [countries],
   );
+  const selectedRegions = useMemo(() => {
+    const entry = columnFilters.find((f) => f.id === 'effective_region');
+    const sel = (entry?.value as HeaderFilterValue | undefined)?.selected;
+    return (sel || []).filter((v) => v !== '(Empty)');
+  }, [columnFilters]);
+  const toolbarCountryOptions = useMemo(() => {
+    const list =
+      selectedRegions.length > 0
+        ? countries.filter((c: any) => selectedRegions.includes(c.region))
+        : countries;
+    return list.map((c: any) => ({ value: c.country, label: c.country, sublabel: c.region }));
+  }, [countries, selectedRegions]);
   const companyOptions = useMemo(
     () => companies.map((c: any) => ({ value: String(c.id), label: c.name, sublabel: c.country })),
     [companies],
@@ -139,6 +176,12 @@ export const PeoplePage: React.FC = () => {
         id: 'effective_country',
         accessorKey: 'effective_country',
         header: 'Country',
+        cell: ({ getValue }) => getValue() || '—',
+      },
+      {
+        id: 'effective_region',
+        accessorKey: 'effective_region',
+        header: 'Region',
         cell: ({ getValue }) => getValue() || '—',
       },
       { id: 'role_tag', accessorKey: 'role_tag', header: 'Role', cell: ({ getValue }) => getValue() || '—' },
@@ -316,9 +359,17 @@ export const PeoplePage: React.FC = () => {
             />
             <SearchSelect
               size="sm"
+              value={regionFilter}
+              onChange={setRegionFilter}
+              options={regionOptions}
+              placeholder="All Regions"
+              className="w-36"
+            />
+            <SearchSelect
+              size="sm"
               value={countryFilter}
               onChange={setCountryFilter}
-              options={countryOptions}
+              options={toolbarCountryOptions}
               placeholder="All Countries"
               className="w-40"
             />
