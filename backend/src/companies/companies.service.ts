@@ -554,11 +554,12 @@ export class CompaniesService {
         const customerType = erp.custSup === 'C' ? 'CURRENT' : 'SAMPLE';
 
         const existing = await this.db.query<any[]>(
-          `SELECT id, email_domains FROM crm_companies
+          `SELECT id, erp_customer_id, email_domains FROM crm_companies
            WHERE erp_company_id = ? AND deleted_at IS NULL
              AND (erp_customer_id = ? OR normalized_name = ?)
+           ORDER BY (erp_customer_id = ?) DESC
            LIMIT 1`,
-          [div, erpId, norm],
+          [div, erpId, norm, erpId],
         );
 
         const parsedEmails = Array.from(
@@ -577,17 +578,44 @@ export class CompaniesService {
           const mergedDomains = Array.from(
             new Set([...splitCsv(existing[0].email_domains), ...splitCsv(parsedDomains)]),
           ).join(',');
+          // Clear any soft-deleted row holding this erp_customer_id to avoid unique constraint collisions
           await this.db.execute(
-            `UPDATE crm_companies
-             SET erp_customer_id = ?,
-                 erp_customer_code = COALESCE(?, erp_customer_code),
-                 customer_type = ?,
-                 email_domains = COALESCE(NULLIF(?, ''), email_domains)
-             WHERE id = ?`,
-            [erpId, cscode, customerType, mergedDomains, companyId],
+            `UPDATE crm_companies SET erp_customer_id = NULL, erp_customer_code = NULL
+             WHERE erp_company_id = ? AND erp_customer_id = ? AND deleted_at IS NOT NULL AND id <> ?`,
+            [div, erpId, companyId],
           );
+          const activeHolder = await this.db.query<any[]>(
+            `SELECT id FROM crm_companies
+             WHERE erp_company_id = ? AND erp_customer_id = ? AND deleted_at IS NULL AND id <> ? LIMIT 1`,
+            [div, erpId, companyId],
+          );
+          if (activeHolder?.[0]) {
+            await this.db.execute(
+              `UPDATE crm_companies
+               SET customer_type = ?,
+                   email_domains = COALESCE(NULLIF(?, ''), email_domains)
+               WHERE id = ?`,
+              [customerType, mergedDomains, companyId],
+            );
+          } else {
+            await this.db.execute(
+              `UPDATE crm_companies
+               SET erp_customer_id = ?,
+                   erp_customer_code = COALESCE(?, erp_customer_code),
+                   customer_type = ?,
+                   email_domains = COALESCE(NULLIF(?, ''), email_domains)
+               WHERE id = ?`,
+              [erpId, cscode, customerType, mergedDomains, companyId],
+            );
+          }
           updatedExisting++;
         } else {
+          // Respect soft-deleted ERP records: if this ERP customer was intentionally deleted, skip re-inserting
+          const softDeleted = await this.db.query<any[]>(
+            `SELECT id FROM crm_companies WHERE erp_company_id = ? AND erp_customer_id = ? AND deleted_at IS NOT NULL LIMIT 1`,
+            [div, erpId],
+          );
+          if (softDeleted?.[0]) continue;
           const rawCountry = erp.country ? String(erp.country).trim() : '';
           const geo = rawCountry ? geoMap.get(rawCountry.toLowerCase()) : null;
           const country = geo ? geo.country : rawCountry || null;
