@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { BookmarkPlus, Download, Edit3, Mail, Paperclip, Send, Trash2, X } from 'lucide-react';
+import { BookmarkPlus, Check, Copy, Download, Edit3, Mail, Paperclip, Search, Send, Trash2, X } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Button, Card, Modal, MultiSearchSelect, RichTextEditor, StatusChip } from '@/components/ui';
@@ -36,6 +36,10 @@ export const CampaignsPage: React.FC = () => {
   const [sigOpen, setSigOpen] = useState(false);
   const [sigHtml, setSigHtml] = useState(user?.signature_html || '');
   const [sigSaving, setSigSaving] = useState(false);
+  const [excludedEmails, setExcludedEmails] = useState<Set<string>>(() => new Set());
+  const [recipientSearch, setRecipientSearch] = useState('');
+  const [bccDelimiter, setBccDelimiter] = useState<',' | ';'>(',');
+  const [copiedBcc, setCopiedBcc] = useState(false);
 
   const { data: countries = [] } = useQuery({
     queryKey: ['countries'],
@@ -57,6 +61,18 @@ export const CampaignsPage: React.FC = () => {
     [countries],
   );
 
+  const filteredCountryOptions = useMemo(() => {
+    const list =
+      selectedRegions.length > 0
+        ? countries.filter((c: any) => selectedRegions.includes(c.region))
+        : countries;
+    return list.map((c: any) => ({
+      value: c.country,
+      label: c.country,
+      sublabel: c.region,
+    }));
+  }, [countries, selectedRegions]);
+
   const regionParam = selectedRegions.join(',');
   const countryParam = selectedCountries.join(',');
   const typeParam = selectedTypes.join(',');
@@ -76,6 +92,72 @@ export const CampaignsPage: React.FC = () => {
         })
       ).data,
   });
+
+  useEffect(() => {
+    setExcludedEmails(new Set());
+  }, [preview?.recipients]);
+
+  const allRecipients = preview?.recipients || [];
+
+  const checkedRecipients = useMemo(
+    () => allRecipients.filter((r: any) => !excludedEmails.has(r.email)),
+    [allRecipients, excludedEmails],
+  );
+
+  const visibleRecipients = useMemo(() => {
+    const q = recipientSearch.trim().toLowerCase();
+    if (!q) return allRecipients;
+    return allRecipients.filter((r: any) => {
+      const hay = `${r.full_name || ''} ${r.company_name || ''} ${r.email || ''} ${r.country || ''} ${r.role_tag || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [allRecipients, recipientSearch]);
+
+  const bccString = useMemo(
+    () => checkedRecipients.map((r: any) => r.email).join(bccDelimiter === ';' ? '; ' : ', '),
+    [checkedRecipients, bccDelimiter],
+  );
+
+  const toggleEmail = (email: string) => {
+    setExcludedEmails((prev) => {
+      const next = new Set(prev);
+      if (next.has(email)) next.delete(email);
+      else next.add(email);
+      return next;
+    });
+  };
+
+  const handleSelectVisible = () => {
+    setExcludedEmails((prev) => {
+      const next = new Set(prev);
+      for (const r of visibleRecipients) next.delete(r.email);
+      return next;
+    });
+  };
+
+  const handleUnselectVisible = () => {
+    setExcludedEmails((prev) => {
+      const next = new Set(prev);
+      for (const r of visibleRecipients) next.add(r.email);
+      return next;
+    });
+  };
+
+  const handleCopyBcc = async () => {
+    if (!bccString) return;
+    try {
+      await navigator.clipboard.writeText(bccString);
+    } catch {
+      const el = document.createElement('textarea');
+      el.value = bccString;
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand('copy');
+      el.remove();
+    }
+    setCopiedBcc(true);
+    setTimeout(() => setCopiedBcc(false), 2000);
+  };
 
   const handleExport = async () => {
     const res = await api.post(
@@ -147,7 +229,20 @@ export const CampaignsPage: React.FC = () => {
             <label className="font-bold text-ink block mb-1">Region (multi-select)</label>
             <MultiSearchSelect
               values={selectedRegions}
-              onChange={setSelectedRegions}
+              onChange={(nextRegions) => {
+                setSelectedRegions(nextRegions);
+                if (nextRegions.length > 0 && selectedCountries.length > 0) {
+                  const allowed = new Set(
+                    countries
+                      .filter((c: any) => nextRegions.includes(c.region))
+                      .map((c: any) => c.country),
+                  );
+                  const pruned = selectedCountries.filter((cname) => allowed.has(cname));
+                  if (pruned.length !== selectedCountries.length) {
+                    setSelectedCountries(pruned);
+                  }
+                }
+              }}
               options={regions.map((r) => ({ value: r, label: r }))}
               placeholder="All Regions"
             />
@@ -157,11 +252,7 @@ export const CampaignsPage: React.FC = () => {
             <MultiSearchSelect
               values={selectedCountries}
               onChange={setSelectedCountries}
-              options={countries.map((c: any) => ({
-                value: c.country,
-                label: c.country,
-                sublabel: c.region,
-              }))}
+              options={filteredCountryOptions}
               placeholder="All Countries"
             />
           </div>
@@ -386,25 +477,146 @@ export const CampaignsPage: React.FC = () => {
           </div>
         </Card>
 
-        <Card title="3. Matched Recipients" subtitle="Deduplicated by email address">
-          <div className="max-h-96 overflow-y-auto divide-y divide-border-subtle text-xs">
-            {(preview?.recipients || []).map((r: any) => (
-              <div key={r.email} className="py-2 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-bold text-ink truncate">
-                    {r.full_name} · <span className="font-normal text-muted">{r.company_name}</span>
+        <Card title="3. Matched Recipients" subtitle="Deduplicated by email address · Uncheck to exclude from BCC list">
+          <div className="space-y-2.5 text-xs">
+            {/* Copy for Mailbox BCC */}
+            <div className="p-2.5 rounded-lg bg-surface-subtle border border-border-subtle space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-bold text-ink">
+                  BCC Email List ({checkedRecipients.length})
+                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <div className="inline-flex rounded-full border border-border bg-white p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setBccDelimiter(',')}
+                      className={`px-2 py-0.5 rounded-full font-semibold transition-colors ${
+                        bccDelimiter === ','
+                          ? 'bg-brand-soft text-brand-text'
+                          : 'text-muted hover:text-ink'
+                      }`}
+                    >
+                      , Comma (Gmail / IceWarp)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBccDelimiter(';')}
+                      className={`px-2 py-0.5 rounded-full font-semibold transition-colors ${
+                        bccDelimiter === ';'
+                          ? 'bg-brand-soft text-brand-text'
+                          : 'text-muted hover:text-ink'
+                      }`}
+                    >
+                      ; Semicolon (Outlook)
+                    </button>
                   </div>
-                  <div className="text-muted flex items-center gap-1">
-                    <Mail className="w-3 h-3" />
-                    {r.email}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  {r.role_tag ? <StatusChip label={r.role_tag} tone="neutral" /> : null}
-                  <StatusChip label={r.customer_type} tone="brand" />
+                  <Button
+                    variant="tonal"
+                    size="sm"
+                    disabled={!bccString}
+                    onClick={handleCopyBcc}
+                  >
+                    {copiedBcc ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedBcc ? 'Copied!' : 'Copy BCC'}
+                  </Button>
                 </div>
               </div>
-            ))}
+              <textarea
+                rows={3}
+                readOnly
+                value={bccString}
+                onFocus={(e) => e.currentTarget.select()}
+                placeholder="No recipients selected..."
+                className="w-full rounded-lg border border-border bg-white px-2.5 py-1.5 text-[11px] font-mono text-ink focus:outline-none focus:border-brand resize-y"
+              />
+            </div>
+
+            {/* Search & Select/Unselect Controls */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="relative flex-1 min-w-[180px]">
+                <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  value={recipientSearch}
+                  onChange={(e) => setRecipientSearch(e.target.value)}
+                  placeholder="Search customer, company, email..."
+                  className="w-full h-7 rounded-full border border-border pl-8 pr-7 text-xs bg-surface-subtle focus:outline-none focus:border-brand"
+                />
+                {recipientSearch ? (
+                  <button
+                    type="button"
+                    onClick={() => setRecipientSearch('')}
+                    aria-label="Clear recipient search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[11px] text-muted">
+                  {checkedRecipients.length} of {allRecipients.length} selected
+                  {recipientSearch.trim() ? ` · Showing ${visibleRecipients.length}` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSelectVisible}
+                  className="text-[11px] font-semibold text-brand-text hover:underline"
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={handleUnselectVisible}
+                  className="text-[11px] font-semibold text-muted hover:text-ink hover:underline"
+                >
+                  Unselect All
+                </button>
+              </div>
+            </div>
+
+            {/* Recipient Checkbox List */}
+            <div className="max-h-80 overflow-y-auto divide-y divide-border-subtle">
+              {visibleRecipients.length === 0 ? (
+                <div className="py-6 text-center text-muted">
+                  No matching recipients found.
+                </div>
+              ) : (
+                visibleRecipients.map((r: any) => {
+                  const isChecked = !excludedEmails.has(r.email);
+                  return (
+                    <label
+                      key={r.email}
+                      className={`py-2 flex items-center justify-between gap-2 cursor-pointer transition-opacity ${
+                        isChecked ? '' : 'opacity-55'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleEmail(r.email)}
+                          className="mt-0.5 rounded border-border accent-[#EA805C] cursor-pointer"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-bold text-ink truncate">
+                            {r.full_name} ·{' '}
+                            <span className="font-normal text-muted">{r.company_name}</span>
+                          </div>
+                          <div className="text-muted flex items-center gap-1 truncate">
+                            <Mail className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{r.email}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {r.role_tag ? <StatusChip label={r.role_tag} tone="neutral" /> : null}
+                        <StatusChip label={r.customer_type} tone="brand" />
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
           </div>
         </Card>
       </div>
