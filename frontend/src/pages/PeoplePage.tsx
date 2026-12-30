@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { ColumnDef, ColumnFiltersState } from '@tanstack/react-table';
-import { ArrowUpRight, Plus, Trash2, UserPlus } from 'lucide-react';
+import { ArrowUpRight, Plus, Trash2, UserCheck, UserPlus } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Button, DataTable, Modal, SearchSelect, StatusChip, customerTypeTone } from '@/components/ui';
@@ -10,10 +10,11 @@ import type { HeaderFilterValue } from '@/components/ui/DataTable';
 import { formatDate } from '@/lib/date';
 
 export const PeoplePage: React.FC = () => {
-  const { division } = useAuth();
+  const { division, user } = useAuth();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
+  const [onlyMine, setOnlyMine] = useState(false);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
 
   const getPickValue = (colId: string): string => {
@@ -127,6 +128,14 @@ export const PeoplePage: React.FC = () => {
     () => users.map((u: any) => ({ value: u.full_name, label: u.full_name, sublabel: u.email })),
     [users],
   );
+
+  const displayedContacts = useMemo(() => {
+    if (!onlyMine || !user?.id) return contacts;
+    const uid = Number(user.id);
+    return contacts.filter(
+      (ct: any) => Number(ct.sales_person_id) === uid || Number(ct.account_holder_id) === uid,
+    );
+  }, [contacts, onlyMine, user?.id]);
 
   const columns = useMemo<ColumnDef<any, any>[]>(
     () => [
@@ -306,7 +315,7 @@ export const PeoplePage: React.FC = () => {
         <div>
           <h1 className="text-lg font-extrabold text-ink">People &amp; Exhibition Leads</h1>
           <p className="text-[11px] text-muted">
-            {contacts.length} contact(s) · Click any row to edit or attach to a company
+            {displayedContacts.length} contact(s) · Click any row to edit or attach to a company
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -343,7 +352,7 @@ export const PeoplePage: React.FC = () => {
 
       <DataTable
         screenKey="people"
-        data={contacts}
+        data={displayedContacts}
         columns={columns}
         loading={isLoading}
         columnFilters={columnFilters}
@@ -357,6 +366,20 @@ export const PeoplePage: React.FC = () => {
               placeholder="Search name, email, company, rep..."
               className="h-7 rounded-full border border-border px-3 text-xs bg-surface-subtle focus:outline-none focus:border-brand w-52"
             />
+            <button
+              type="button"
+              aria-pressed={onlyMine}
+              onClick={() => setOnlyMine((v) => !v)}
+              title="Show only people whose company lists you as Sales Person or Account Holder"
+              className={`inline-flex items-center gap-1 h-7 rounded-full border px-2.5 text-xs transition-colors ${
+                onlyMine
+                  ? 'bg-brand-soft text-brand-text border-brand/40 font-semibold'
+                  : 'bg-surface-subtle text-muted border-border hover:text-ink'
+              }`}
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              My People
+            </button>
             <SearchSelect
               size="sm"
               value={regionFilter}

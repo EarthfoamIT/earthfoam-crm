@@ -17,6 +17,7 @@ import {
   Plus,
   Trash2,
   Upload,
+  UserCheck,
   UserPlus,
 } from 'lucide-react';
 import api from '@/lib/api';
@@ -43,6 +44,7 @@ export const CompaniesPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [search, setSearch] = useState('');
+  const [onlyMine, setOnlyMine] = useState(false);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>(() => {
     const initial: ColumnFiltersState = [];
     const c = searchParams.get('country');
@@ -196,6 +198,14 @@ export const CompaniesPage: React.FC = () => {
     () => Array.from(new Set(countries.map((c: any) => c.region).filter(Boolean))) as string[],
     [countries],
   );
+
+  const displayedCompanies = useMemo(() => {
+    if (!onlyMine || !user?.id) return companies;
+    const uid = Number(user.id);
+    return companies.filter(
+      (c: any) => Number(c.sales_person_id) === uid || Number(c.account_holder_id) === uid,
+    );
+  }, [companies, onlyMine, user?.id]);
 
   const regionOptions = useMemo(
     () => uniqueRegions.map((r) => ({ value: r, label: r })),
@@ -550,7 +560,7 @@ export const CompaniesPage: React.FC = () => {
         <div>
           <h1 className="text-lg font-extrabold text-ink">Companies &amp; Prospects</h1>
           <p className="text-[11px] text-muted">
-            {companies.length} account(s) · Drag column grip handles to reorder directly
+            {displayedCompanies.length} account(s) · Drag column grip handles to reorder directly
           </p>
         </div>
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -591,7 +601,7 @@ export const CompaniesPage: React.FC = () => {
 
       <DataTable
         screenKey="companies"
-        data={companies}
+        data={displayedCompanies}
         columns={columns}
         loading={isLoading}
         columnFilters={columnFilters}
@@ -610,6 +620,20 @@ export const CompaniesPage: React.FC = () => {
               placeholder="Search company, person, city..."
               className="h-7 rounded-full border border-border px-3 text-xs bg-surface-subtle focus:outline-none focus:border-brand w-52"
             />
+            <button
+              type="button"
+              aria-pressed={onlyMine}
+              onClick={() => setOnlyMine((v) => !v)}
+              title="Show only companies where you are the Sales Person or Account Holder"
+              className={`inline-flex items-center gap-1 h-7 rounded-full border px-2.5 text-xs transition-colors ${
+                onlyMine
+                  ? 'bg-brand-soft text-brand-text border-brand/40 font-semibold'
+                  : 'bg-surface-subtle text-muted border-border hover:text-ink'
+              }`}
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              My Companies
+            </button>
             <SearchSelect
               size="sm"
               value={regionFilter}
