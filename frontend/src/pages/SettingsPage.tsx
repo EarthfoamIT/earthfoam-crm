@@ -35,6 +35,7 @@ export const SettingsPage: React.FC = () => {
   const [accessUserId, setAccessUserId] = useState<number | null>(null);
   const [accessSearch, setAccessSearch] = useState('');
   const [editUser, setEditUser] = useState<any | null>(null);
+  const [editUserError, setEditUserError] = useState<string | null>(null);
   const [teamModal, setTeamModal] = useState<any | null>(null);
   const [membersTeam, setMembersTeam] = useState<any | null>(null);
   const [addMemberUserId, setAddMemberUserId] = useState('');
@@ -265,8 +266,10 @@ export const SettingsPage: React.FC = () => {
     e.preventDefault();
     if (!editUser) return;
     setSaving(true);
+    setEditUserError(null);
     try {
-      await api.patch(`/users/${editUser.id}`, {
+      const payload: any = {
+        email: editUser.email,
         full_name: editUser.full_name,
         role: editUser.role,
         erp_company_id:
@@ -281,9 +284,15 @@ export const SettingsPage: React.FC = () => {
           : editUser.managed_countries,
         is_active: editUser.is_active,
         team_ids: (editUser.team_ids_arr || []).map(Number),
-      });
+      };
+      if (editUser.new_password && String(editUser.new_password).trim()) {
+        payload.new_password = String(editUser.new_password).trim();
+      }
+      await api.patch(`/users/${editUser.id}`, payload);
       setEditUser(null);
       qc.invalidateQueries({ queryKey: ['crm-users'] });
+    } catch (err: any) {
+      setEditUserError(err?.response?.data?.message || 'Failed to update user.');
     } finally {
       setSaving(false);
     }
@@ -909,11 +918,20 @@ export const SettingsPage: React.FC = () => {
       {/* Edit User Modal */}
       <Modal
         open={Boolean(editUser)}
-        onClose={() => setEditUser(null)}
+        onClose={() => {
+          setEditUser(null);
+          setEditUserError(null);
+        }}
         title={`Edit User — ${editUser?.full_name || ''}`}
         footer={
           <>
-            <Button variant="outlined" onClick={() => setEditUser(null)}>
+            <Button
+              variant="outlined"
+              onClick={() => {
+                setEditUser(null);
+                setEditUserError(null);
+              }}
+            >
               Cancel
             </Button>
             <Button type="submit" form="edit-user-form" variant="primary" loading={saving}>
@@ -924,7 +942,12 @@ export const SettingsPage: React.FC = () => {
       >
         {editUser ? (
           <form id="edit-user-form" onSubmit={handleSaveUser} className="space-y-3 text-xs">
-            <div className="grid grid-cols-2 gap-2.5">
+            {editUserError ? (
+              <div className="p-2.5 rounded-lg bg-[#FEE2E2] text-[#991B1B] font-semibold">
+                {editUserError}
+              </div>
+            ) : null}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="font-bold text-ink block mb-1">Full Name</label>
                 <input
@@ -933,6 +956,45 @@ export const SettingsPage: React.FC = () => {
                   onChange={(e) => setEditUser({ ...editUser, full_name: e.target.value })}
                   className="w-full h-8 rounded-lg border border-border px-2.5"
                 />
+              </div>
+              <div>
+                <label className="font-bold text-ink block mb-1">Email Address</label>
+                <input
+                  required
+                  type="email"
+                  value={editUser.email || ''}
+                  onChange={(e) => setEditUser({ ...editUser, email: e.target.value })}
+                  className="w-full h-8 rounded-lg border border-border px-2.5"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="font-bold text-ink block mb-1">
+                  Reset Password <span className="font-normal text-muted">(optional)</span>
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={editUser.new_password || ''}
+                    onChange={(e) => setEditUser({ ...editUser, new_password: e.target.value })}
+                    placeholder="Leave blank to keep current password (min 6 chars)"
+                    className="flex-1 h-8 rounded-lg border border-border px-2.5"
+                  />
+                  <Button
+                    type="button"
+                    variant="outlined"
+                    size="sm"
+                    onClick={() => {
+                      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+                      let pwd = 'EF';
+                      for (let i = 0; i < 8; i++) {
+                        pwd += chars[Math.floor(Math.random() * chars.length)];
+                      }
+                      setEditUser({ ...editUser, new_password: pwd });
+                    }}
+                  >
+                    Generate
+                  </Button>
+                </div>
               </div>
               <div>
                 <label className="font-bold text-ink block mb-1">Role</label>

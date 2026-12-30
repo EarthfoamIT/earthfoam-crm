@@ -175,6 +175,30 @@ export class AdminService {
   async updateUser(id: number, body: any) {
     const fields: string[] = [];
     const params: any[] = [];
+    if (body.email !== undefined) {
+      const nextEmail = String(body.email || '').trim().toLowerCase();
+      if (!nextEmail || !nextEmail.includes('@')) {
+        throw new BadRequestException('Valid email address is required.');
+      }
+      const dup = await this.db.query<any[]>(
+        `SELECT id FROM crm_users WHERE LOWER(email) = ? AND id <> ? LIMIT 1`,
+        [nextEmail, id],
+      );
+      if (dup?.[0]) {
+        throw new BadRequestException('Another user already uses this email address.');
+      }
+      fields.push('email = ?');
+      params.push(nextEmail);
+    }
+    if (body.new_password !== undefined && String(body.new_password).trim() !== '') {
+      const rawPwd = String(body.new_password).trim();
+      if (rawPwd.length < 6) {
+        throw new BadRequestException('New password must be at least 6 characters.');
+      }
+      const hash = await bcrypt.hash(rawPwd, 10);
+      fields.push('password_hash = ?');
+      params.push(hash);
+    }
     for (const col of ['full_name', 'role', 'auth_provider', 'managed_regions', 'managed_countries']) {
       if (body[col] !== undefined) {
         fields.push(`${col} = ?`);
