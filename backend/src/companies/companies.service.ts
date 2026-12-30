@@ -1061,4 +1061,143 @@ export class CompaniesService {
 
     return { imported, enriched, contactsAdded };
   }
+
+  async upsertFromErpWebhook(payload: {
+    companyId?: number;
+    erpCustomerId?: number;
+    erpCustomerCode?: string;
+    custSup?: string;
+    name?: string;
+    address?: string;
+    city?: string;
+    country?: string;
+    region?: string;
+    email?: string;
+    phone?: string;
+  }) {
+    const erpCompanyId = Number(payload?.companyId);
+    const erpCustomerId = Number(payload?.erpCustomerId);
+    const custSup = String(payload?.custSup || '').trim().toUpperCase();
+    const name = String(payload?.name || '').trim();
+
+    if (![3, 7].includes(erpCompanyId) || !erpCustomerId || !name) {
+      return { skipped: true, reason: 'missing-required-fields' };
+    }
+    if (custSup !== 'C' && custSup !== 'Z') {
+      return { skipped: true, reason: 'non-approved-or-non-customer' };
+    }
+
+    const targetType = custSup === 'Z' ? 'SAMPLE' : 'CURRENT';
+    const norm = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+    const existing = await this.db.query<any[]>(
+      `SELECT id, customer_type, address, city, country, region, email_domains
+       FROM crm_companies
+       WHERE deleted_at IS NULL
+         AND erp_company_id = ?
+         AND (erp_customer_id = ? OR (? <> '' AND normalized_name = ?))
+       ORDER BY (erp_customer_id = ?) DESC
+       LIMIT 1`,
+      [erpCompanyId, erpCustomerId, norm, norm, erpCustomerId],
+    );
+
+    const country = String(payload?.country || '').trim() || (erpCompanyId === 7 ? 'Sri Lanka' : null);
+    let region = String(payload?.region || '').trim() || null;
+    if (!region && country) {
+      const regRows = await this.db.query<any[]>(
+        `SELECT region FROM crm_countries WHERE LOWER(country) = LOWER(?) LIMIT 1`,
+        [country],
+      );
+      region = regRows?.[0]?.region || (erpCompanyId === 7 ? 'Asia' : null);
+    }
+
+    const email = String(payload?.email || '').trim().toLowerCase() || null;
+    const phone = String(payload?.phone || '').trim() || null;
+    const domain =
+      email && email.includes('@') && !['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'earthfoam.com', 'earthfoam.lk'].includes(email.split('@')[1])
+        ? email.split('@')[1]
+        : null;
+
+    let crmCompanyId: number;
+    let action: 'created' | 'updated';
+
+    if (existing?.[0]) {
+      const row = existing[0];
+      crmCompanyId = Number(row.id);
+      const nextType = row.customer_type === 'CURRENT' ? 'CURRENT' : targetType;
+      await this.db.execute(
+        `UPDATE crm_companies
+         SET erp_customer_id = ?,
+             erp_customer_code = COALESCE(NULLIF(?, ''), erp_customer_code),
+             customer_type = ?,
+             address = COALESCE(NULLIF(address, ''), ?),
+             city = COALESCE(NULLIF(city, ''), ?),
+             country = COALESCE(NULLIF(country, ''), ?),
+             region = COALESCE(NULLIF(region, ''), ?),
+             email_domains = COALESCE(NULLIF(email_domains, ''), ?),
+             promoted_sample_at = COALESCE(promoted_sample_at, CASE WHEN ? = 'SAMPLE' THEN NOW() ELSE NULL END),
+             promoted_customer_at = COALESCE(promoted_customer_at, CASE WHEN ? = 'CURRENT' THEN NOW() ELSE NULL END)
+         WHERE id = ?`,
+        [
+          erpCustomerId,
+          String(payload?.erpCustomerCode || '').trim(),
+          nextType,
+          String(payload?.address || '').trim() || null,
+          String(payload?.city || '').trim() || null,
+          country,
+          region,
+          domain,
+          nextType,
+          nextType,
+          crmCompanyId,
+        ],
+      );
+      action = 'updated';
+    } else {
+      const [ins]: any = await this.db.execute(
+        `INSERT INTO crm_companies
+          (erp_company_id, erp_customer_id, erp_customer_code, name, normalized_name, customer_type,
+           address, city, country, region, email_domains, visibility, lead_source,
+           promoted_sample_at, promoted_customer_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ALL', 'ERP_WEBHOOK', ?, ?)`,
+        [
+          erpCompanyId,
+          erpCustomerId,
+          String(payload?.erpCustomerCode || '').trim() || null,
+          name,
+          norm,
+          targetType,
+          String(payload?.address || '').trim() || null,
+          String(payload?.city || '').trim() || null,
+          country,
+          region,
+          domain,
+          targetType === 'SAMPLE' ? new Date() : null,
+          targetType === 'CURRENT' ? new Date() : null,
+        ],
+      );
+      crmCompanyId = Number(ins.insertId);
+      action = 'created';
+    }
+
+    if (email || phone) {
+      const dupCt = await this.db.query<any[]>(
+        `SELECT id FROM crm_contacts
+         WHERE company_id = ? AND deleted_at IS NULL
+           AND ((? IS NOT NULL AND LOWER(email) = ?) OR (? IS NOT NULL AND phone = ?))
+         LIMIT 1`,
+        [crmCompanyId, email, email, phone, phone],
+      );
+      if (!dupCt?.[0]) {
+        await this.db.execute(
+          `INSERT INTO crm_contacts
+            (company_id, erp_company_id, full_name, role_tag, email, phone, country, region, visibility)
+           VALUES (?, ?, ?, 'PRIMARY', ?, ?, ?, ?, 'ALL')`,
+          [crmCompanyId, erpCompanyId, name, email, phone, country, region],
+        );
+      }
+    }
+
+    return { ok: true, action, crmCompanyId, customer_type: targetType };
+  }
 }

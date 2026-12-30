@@ -9,6 +9,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { google } from 'googleapis';
 import { ImapFlow } from 'imapflow';
+import { simpleParser } from 'mailparser';
 import crypto from 'crypto';
 import { DbService } from '../db/db.service';
 import { decryptSecret, encryptSecret } from '../common/crypto.util';
@@ -42,16 +43,27 @@ function stripHtmlTags(html: string): string {
 
 function extractGmailBodyAndAttachments(payload: any): {
   bodyText: string;
-  attachments: Array<{ filename: string; mimeType: string; sizeBytes: number }>;
+  attachments: Array<{
+    attachmentId: string;
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+  }>;
 } {
   let plain = '';
   let html = '';
-  const attachments: Array<{ filename: string; mimeType: string; sizeBytes: number }> = [];
+  const attachments: Array<{
+    attachmentId: string;
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+  }> = [];
 
   const walk = (part: any) => {
     if (!part) return;
     if (part.filename && part.body?.attachmentId) {
       attachments.push({
+        attachmentId: String(part.body.attachmentId),
         filename: String(part.filename).slice(0, 255),
         mimeType: String(part.mimeType || 'application/octet-stream').slice(0, 120),
         sizeBytes: Number(part.body?.size || 0),
@@ -95,6 +107,92 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
     if (this.syncTimer) {
       clearInterval(this.syncTimer);
       this.syncTimer = null;
+    }
+  }
+
+  private async uploadBufferToS3(
+    s3Key: string,
+    body: Buffer,
+    mimeType: string,
+  ): Promise<string | null> {
+    if (!body || body.length === 0 || body.length > 20 * 1024 * 1024) return null;
+    const bucket = this.config.get<string>('AWS_S3_BUCKET', '');
+    const region = this.config.get<string>('AWS_REGION', 'ap-southeast-1');
+    const accessKey = this.config.get<string>('AWS_ACCESS_KEY_ID', '');
+    const secretKey = this.config.get<string>('AWS_SECRET_ACCESS_KEY', '');
+    if (!bucket || !accessKey || !secretKey) return null;
+
+    const awsEncode = (str: string) =>
+      encodeURIComponent(str).replace(
+        /[!'()*]/g,
+        (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase(),
+      );
+    const hmac = (key: Buffer | string, msg: string) =>
+      crypto.createHmac('sha256', key).update(msg).digest();
+
+    try {
+      const cleanKey = s3Key.replace(/^\/+/, '');
+      const encodedKey = cleanKey.split('/').map(awsEncode).join('/');
+      const canonicalUri = `/${encodedKey}`;
+      const host = `${bucket}.s3.${region}.amazonaws.com`;
+      const now = new Date();
+      const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+      const dateStamp = amzDate.slice(0, 8);
+      const payloadHash = crypto.createHash('sha256').update(body).digest('hex');
+      const contentType = mimeType || 'application/octet-stream';
+
+      const canonicalHeaders =
+        `content-type:${contentType}\n` +
+        `host:${host}\n` +
+        `x-amz-content-sha256:${payloadHash}\n` +
+        `x-amz-date:${amzDate}\n`;
+      const signedHeaders = 'content-type;host;x-amz-content-sha256;x-amz-date';
+
+      const canonicalRequest = [
+        'PUT',
+        canonicalUri,
+        '',
+        canonicalHeaders,
+        signedHeaders,
+        payloadHash,
+      ].join('\n');
+
+      const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
+      const stringToSign = [
+        'AWS4-HMAC-SHA256',
+        amzDate,
+        credentialScope,
+        crypto.createHash('sha256').update(canonicalRequest).digest('hex'),
+      ].join('\n');
+
+      const kDate = hmac(`AWS4${secretKey}`, dateStamp);
+      const kRegion = hmac(kDate, region);
+      const kService = hmac(kRegion, 's3');
+      const kSigning = hmac(kService, 'aws4_request');
+      const signature = crypto.createHmac('sha256', kSigning).update(stringToSign).digest('hex');
+
+      const authorization =
+        `AWS4-HMAC-SHA256 Credential=${accessKey}/${credentialScope}, ` +
+        `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+      const resp = await fetch(`https://${host}${canonicalUri}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': contentType,
+          'x-amz-content-sha256': payloadHash,
+          'x-amz-date': amzDate,
+          Authorization: authorization,
+        },
+        body: new Uint8Array(body),
+      });
+      if (!resp.ok) {
+        this.logger.warn(`S3 PUT failed (${resp.status}) for ${cleanKey}`);
+        return null;
+      }
+      return cleanKey;
+    } catch (err: any) {
+      this.logger.warn(`S3 upload error for ${s3Key}: ${err?.message || err}`);
+      return null;
     }
   }
 
@@ -477,10 +575,37 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
         inserted++;
         const emailId = Number(res.insertId);
         for (const att of attachments) {
+          let s3Key: string | null = null;
+          let sizeBytes = att.sizeBytes;
+          try {
+            if (att.attachmentId && att.sizeBytes <= 20 * 1024 * 1024) {
+              const attRes = await gmail.users.messages.attachments.get({
+                userId: 'me',
+                messageId: msgId,
+                id: att.attachmentId,
+              });
+              const rawData = attRes.data?.data;
+              if (rawData) {
+                const buf = Buffer.from(
+                  rawData.replace(/-/g, '+').replace(/_/g, '/'),
+                  'base64',
+                );
+                sizeBytes = buf.length;
+                const safeName = att.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+                s3Key = await this.uploadBufferToS3(
+                  `crm-attachments/${emailId}/${Date.now()}-${safeName}`,
+                  buf,
+                  att.mimeType,
+                );
+              }
+            }
+          } catch (err: any) {
+            this.logger.warn(`Gmail attachment fetch failed (${att.filename}): ${err?.message}`);
+          }
           await this.db.execute(
-            `INSERT INTO crm_email_attachments (email_id, filename, mime_type, size_bytes)
-             VALUES (?, ?, ?, ?)`,
-            [emailId, att.filename, att.mimeType, att.sizeBytes],
+            `INSERT INTO crm_email_attachments (email_id, filename, mime_type, size_bytes, s3_key)
+             VALUES (?, ?, ?, ?, ?)`,
+            [emailId, att.filename, att.mimeType, sizeBytes, s3Key],
           );
         }
       }
@@ -518,7 +643,7 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
           const lock = await client.getMailboxLock(box);
           try {
             const startUid = maxUid > 0 ? `${maxUid + 1}:*` : '1:*';
-            for await (const msg of client.fetch(startUid, { uid: true, envelope: true, source: false })) {
+            for await (const msg of client.fetch(startUid, { uid: true, envelope: true, source: true })) {
               checked++;
               if (msg.uid > maxUid) maxUid = msg.uid;
               const env = msg.envelope;
@@ -541,11 +666,31 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
               }
               if (!match) continue;
 
+              let bodyText = '';
+              let imapAttachments: Array<{ filename: string; mimeType: string; content: Buffer }> = [];
+              if (msg.source) {
+                try {
+                  const parsed = await simpleParser(msg.source);
+                  bodyText = (parsed.text || (parsed.html ? stripHtmlTags(String(parsed.html)) : '')).trim().slice(0, 50000);
+                  imapAttachments = (parsed.attachments || [])
+                    .filter((a) => Buffer.isBuffer(a.content) && a.content.length > 0)
+                    .map((a) => ({
+                      filename: String(a.filename || 'attachment').slice(0, 255),
+                      mimeType: String(a.contentType || 'application/octet-stream').slice(0, 120),
+                      content: a.content,
+                    }));
+                } catch {
+                  // fallback to envelope-only metadata if MIME parsing fails
+                }
+              }
+
+              const snippet = (bodyText || env?.subject || '').slice(0, 480);
+
               const [res]: any = await this.db.execute(
                 `INSERT IGNORE INTO crm_emails
                   (rfc_message_id, thread_key, company_id, contact_id, mail_account_id, direction,
-                   from_email, to_emails, subject, snippet, sent_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                   from_email, to_emails, subject, snippet, body_text, has_attachments, sent_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                   rfcId,
                   (env?.inReplyTo || env?.subject || rfcId).slice(0, 200),
@@ -556,11 +701,29 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
                   fromAddr,
                   toAddrs.join(', '),
                   env?.subject || '(no subject)',
-                  env?.subject || '',
+                  snippet,
+                  bodyText || null,
+                  imapAttachments.length > 0 ? 1 : 0,
                   env?.date ? new Date(env.date) : new Date(),
                 ],
               );
-              if (res.affectedRows > 0) inserted++;
+              if (res.affectedRows > 0) {
+                inserted++;
+                const emailId = Number(res.insertId);
+                for (const att of imapAttachments) {
+                  const safeName = att.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+                  const s3Key = await this.uploadBufferToS3(
+                    `crm-attachments/${emailId}/${Date.now()}-${safeName}`,
+                    att.content,
+                    att.mimeType,
+                  );
+                  await this.db.execute(
+                    `INSERT INTO crm_email_attachments (email_id, filename, mime_type, size_bytes, s3_key)
+                     VALUES (?, ?, ?, ?, ?)`,
+                    [emailId, att.filename, att.mimeType, att.content.length, s3Key],
+                  );
+                }
+              }
             }
           } finally {
             lock.release();
