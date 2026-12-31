@@ -42,6 +42,44 @@ export class CompaniesService {
     private readonly config: ConfigService,
   ) {}
 
+  private async resolveDefaultTeamId(
+    erpCompanyId: number,
+    region: string | null,
+    country: string | null,
+  ): Promise<number | null> {
+    if (erpCompanyId === 7) {
+      const rows = await this.db.query<any[]>(
+        `SELECT id FROM crm_teams WHERE erp_company_id = 7 AND is_active = 1 ORDER BY id ASC LIMIT 1`,
+      );
+      return rows?.[0]?.id ? Number(rows[0].id) : null;
+    }
+
+    const cleanRegion = String(region || '').trim();
+    const cleanCountry = String(country || '').trim().toLowerCase();
+    if (!cleanRegion) return null;
+
+    if (cleanRegion === 'Northern America') {
+      const wantCanada = cleanCountry === 'canada';
+      const rows = await this.db.query<any[]>(
+        `SELECT id, name FROM crm_teams WHERE erp_company_id = 3 AND region = 'Northern America' AND is_active = 1 ORDER BY id ASC`,
+      );
+      const match =
+        rows.find((t) =>
+          wantCanada
+            ? String(t.name || '').toLowerCase().includes('canada')
+            : !String(t.name || '').toLowerCase().includes('canada'),
+        ) || rows[0];
+      return match?.id ? Number(match.id) : null;
+    }
+
+    const lookupRegion = cleanRegion === 'Australia' ? 'Oceania' : cleanRegion;
+    const rows = await this.db.query<any[]>(
+      `SELECT id FROM crm_teams WHERE erp_company_id = 3 AND region = ? AND is_active = 1 ORDER BY id ASC LIMIT 1`,
+      [lookupRegion],
+    );
+    return rows?.[0]?.id ? Number(rows[0].id) : null;
+  }
+
   async list(user: CrmAuthUser, query: Record<string, string>) {
     const requestedDiv = query.division ? Number(query.division) : null;
     const vis = buildCompanyVisibilityWhere(user, 'c', requestedDiv);
@@ -635,11 +673,13 @@ export class CompaniesService {
             .filter(Boolean)
             .join(', ');
 
+          const defaultTeamId = await this.resolveDefaultTeamId(div, region, country);
+
           const res = await this.db.execute(
             `INSERT INTO crm_companies
               (erp_company_id, erp_customer_id, erp_customer_code, name, normalized_name, customer_type,
-               address, city, country, region, subregion, email_domains, visibility, lead_source, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ALL', 'ERP Sync', ?)`,
+               address, city, country, region, subregion, email_domains, team_id, visibility, lead_source, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TEAM', 'ERP Sync', ?)`,
             [
               div,
               erpId,
@@ -653,10 +693,20 @@ export class CompaniesService {
               region,
               subregion,
               parsedDomains || null,
+              defaultTeamId,
               user.id,
             ],
           );
           companyId = Number(res.insertId);
+          if (defaultTeamId) {
+            await this.db.execute(
+              `INSERT INTO crm_company_access (company_id, team_id)
+               SELECT ?, ? WHERE NOT EXISTS (
+                 SELECT 1 FROM crm_company_access WHERE company_id = ? AND team_id = ?
+               )`,
+              [companyId, defaultTeamId, companyId, defaultTeamId],
+            );
+          }
           syncedNew++;
         }
 
@@ -677,10 +727,15 @@ export class CompaniesService {
             [companyId, em],
           );
           if (dup.length === 0) {
+            const compRows = await this.db.query<any[]>(
+              `SELECT team_id FROM crm_companies WHERE id = ? LIMIT 1`,
+              [companyId],
+            );
+            const contactTeamId = compRows?.[0]?.team_id ? Number(compRows[0].team_id) : null;
             await this.db.execute(
               `INSERT INTO crm_contacts
-                (company_id, erp_company_id, full_name, role_tag, email, phone, country, visibility)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'ALL')`,
+                (company_id, erp_company_id, full_name, role_tag, email, phone, country, team_id, visibility)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'TEAM')`,
               [
                 companyId,
                 div,
@@ -689,6 +744,7 @@ export class CompaniesService {
                 em,
                 (erp.tel || erp.mobile || '').slice(0, 60) || null,
                 erp.country || null,
+                contactTeamId,
               ],
             );
             contactsAdded++;
@@ -1191,12 +1247,13 @@ export class CompaniesService {
       );
       action = 'updated';
     } else {
+      const defaultTeamId = await this.resolveDefaultTeamId(erpCompanyId, region, country);
       const ins: any = await this.db.execute(
         `INSERT INTO crm_companies
           (erp_company_id, erp_customer_id, erp_customer_code, name, normalized_name, customer_type,
-           address, city, country, region, email_domains, visibility, lead_source,
+           address, city, country, region, email_domains, team_id, visibility, lead_source,
            promoted_sample_at, promoted_customer_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ALL', 'ERP_WEBHOOK', ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TEAM', 'ERP_WEBHOOK', ?, ?)`,
         [
           erpCompanyId,
           erpCustomerId,
@@ -1209,11 +1266,21 @@ export class CompaniesService {
           country,
           region,
           domain,
+          defaultTeamId,
           targetType === 'SAMPLE' ? new Date() : null,
           targetType === 'CURRENT' ? new Date() : null,
         ],
       );
       crmCompanyId = Number(ins.insertId);
+      if (defaultTeamId) {
+        await this.db.execute(
+          `INSERT INTO crm_company_access (company_id, team_id)
+           SELECT ?, ? WHERE NOT EXISTS (
+             SELECT 1 FROM crm_company_access WHERE company_id = ? AND team_id = ?
+           )`,
+          [crmCompanyId, defaultTeamId, crmCompanyId, defaultTeamId],
+        );
+      }
       action = 'created';
     }
 
@@ -1226,11 +1293,16 @@ export class CompaniesService {
         [crmCompanyId, email, email, phone, phone],
       );
       if (!dupCt?.[0]) {
+        const compRows = await this.db.query<any[]>(
+          `SELECT team_id FROM crm_companies WHERE id = ? LIMIT 1`,
+          [crmCompanyId],
+        );
+        const contactTeamId = compRows?.[0]?.team_id ? Number(compRows[0].team_id) : null;
         await this.db.execute(
           `INSERT INTO crm_contacts
-            (company_id, erp_company_id, full_name, role_tag, email, phone, country, region, visibility)
-           VALUES (?, ?, ?, 'PRIMARY', ?, ?, ?, ?, 'ALL')`,
-          [crmCompanyId, erpCompanyId, name, email, phone, country, region],
+            (company_id, erp_company_id, full_name, role_tag, email, phone, country, region, team_id, visibility)
+           VALUES (?, ?, ?, 'PRIMARY', ?, ?, ?, ?, ?, 'TEAM')`,
+          [crmCompanyId, erpCompanyId, name, email, phone, country, region, contactTeamId],
         );
       }
     }
