@@ -39,6 +39,26 @@ export class EventsController {
     return this.events.getGreetingCardQuota(user);
   }
 
+  @Get('greeting-cards')
+  listSavedGreetingCards() {
+    return this.events.listSavedGreetingCards();
+  }
+
+  @Post('greeting-card-concepts')
+  pitchGreetingCardConcepts(
+    @Body()
+    body: {
+      eventTitle: string;
+      country?: string;
+      style?: 'cultural' | 'brand_twist';
+      aspectRatio?: '1:1' | '16:9';
+      languageMode?: 'english' | 'bilingual';
+      customNote?: string;
+    },
+  ) {
+    return this.events.pitchGreetingCardConcepts(body);
+  }
+
   @Post('generate-greeting-card')
   generateGreetingCard(
     @CurrentUser() user: CrmAuthUser,
@@ -48,12 +68,16 @@ export class EventsController {
       country?: string;
       style?: 'cultural' | 'brand_twist';
       aspectRatio?: '1:1' | '16:9';
+      languageMode?: 'english' | 'bilingual';
       customNote?: string;
       forceRefresh?: boolean;
       refinementInstruction?: string;
       previousImageDataUrl?: string;
       previousCacheKey?: string;
       previousConcept?: string;
+      selectedConcept?: string;
+      selectedImagePrompt?: string;
+      referenceImageDataUrl?: string;
     },
   ) {
     return this.events.generateHolidayGreetingCard(user, body);

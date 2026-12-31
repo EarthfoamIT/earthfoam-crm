@@ -946,10 +946,12 @@ export class EventsService {
     country: string;
     style: 'cultural' | 'brand_twist';
     aspectRatio: '1:1' | '16:9';
+    languageMode?: 'english' | 'bilingual';
     customNote: string;
   }): Promise<{ concept: string; imagePrompt: string }> {
     const textModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
     const currentYear = new Date().getFullYear();
+    const isBilingual = params.languageMode === 'bilingual';
     const directorPrompt = [
       `You are an award-winning luxury B2B advertising Art Director for Earthfoam (Sri Lankan manufacturer of GOLS-certified organic natural latex foam).`,
       `Use Google Search to check authentic cultural symbols, colors, and ${currentYear}/${currentYear + 1} themes (like the exact Lunar zodiac animal if applicable) for "${params.eventTitle}"${params.country ? ` (${params.country})` : ''}.`,
@@ -965,7 +967,9 @@ export class EventsService {
       params.customNote ? `User creative direction: ${params.customNote}` : '',
       ``,
       `PROFOUND EDITORIAL COPY:`,
-      `- Craft a memorable, poetic, or clever 2-line holiday headline (max 8 words total, e.g. "Unroll a brand new year / Happy New Year 2027" or "Rooted in nature, wishing you peace / Eid Mubarak") in clean high-contrast sans-serif or editorial serif typography.`,
+      isBilingual
+        ? `- Craft a memorable 2-line holiday headline pairing authentic local native script (e.g. 新年快樂, සුභ අලුත් අවුරුද්දක් වේවා, عيد مبارك, Frohe Festtage) WITH crisp English (max 8 words total) in clean high-contrast editorial typography.`
+        : `- Craft a memorable, poetic, or clever 2-line holiday headline in English (max 8 words total, e.g. "Unroll a brand new year / Happy New Year ${currentYear + 1}") in clean high-contrast sans-serif or editorial serif typography.`,
       ``,
       `STUDIO PHOTOGRAPHY SPECS & BANS:`,
       `- Specify medium-format studio lighting (soft directional side-light, natural matte shadows), 90-degree overhead flat-lay or clean minimalist editorial angle, and 35-45% calm negative space.`,
@@ -1031,6 +1035,118 @@ export class EventsService {
     };
   }
 
+  async listSavedGreetingCards() {
+    await this.ensureGreetingCardTables();
+    const rows = await this.db.query<any[]>(
+      `SELECT cache_key, event_title, style, aspect_ratio, mime_type, image_base64, model, created_at
+       FROM crm_event_greeting_cards
+       ORDER BY created_at DESC
+       LIMIT 24`,
+    );
+    return {
+      cards: (rows || []).map((r) => ({
+        cache_key: r.cache_key,
+        event_title: r.event_title,
+        style: r.style,
+        aspect_ratio: r.aspect_ratio,
+        model: r.model,
+        created_at: r.created_at,
+        image_data_url: `data:${r.mime_type};base64,${r.image_base64}`,
+      })),
+    };
+  }
+
+  async pitchGreetingCardConcepts(body: {
+    eventTitle: string;
+    country?: string;
+    style?: 'cultural' | 'brand_twist';
+    aspectRatio?: '1:1' | '16:9';
+    languageMode?: 'english' | 'bilingual';
+    customNote?: string;
+  }) {
+    const eventTitle = String(body?.eventTitle || '').trim() || 'Holiday Greetings';
+    const country = String(body?.country || '').trim();
+    const style: 'cultural' | 'brand_twist' =
+      body?.style === 'brand_twist' ? 'brand_twist' : 'cultural';
+    const aspectRatio: '1:1' | '16:9' = body?.aspectRatio === '16:9' ? '16:9' : '1:1';
+    const isBilingual = body?.languageMode === 'bilingual';
+    const customNote = String(body?.customNote || '').trim();
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      throw new BadRequestException('Gemini API key is not configured on the server.');
+    }
+    const textModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+    const currentYear = new Date().getFullYear();
+
+    const prompt = [
+      `You are an award-winning luxury B2B advertising Art Director for Earthfoam (Sri Lankan manufacturer of GOLS-certified organic natural latex foam).`,
+      `Use Google Search to verify authentic cultural motifs and ${currentYear}/${currentYear + 1} themes for "${eventTitle}"${country ? ` (${country})` : ''}.`,
+      `Pitch 3 DISTINCT, agency-grade studio photography or editorial greeting card concepts.`,
+      `Style mode: ${style === 'brand_twist' ? 'Earthfoam Brand Twist (incorporate natural perforated latex foam, rubber-tree leaves, or export shipping creatively)' : 'Festive Cultural (pure, refined cultural luxury aesthetic)'}.`,
+      customNote ? `User direction: ${customNote}` : '',
+      ``,
+      `Each concept MUST follow the Rule of Three (1 clean surface · 1 hero object · 1 subtle accent), 35-45% negative space, uncluttered bottom-right corner for logo overlay, and NO AI slop/clipart/sparkles/logos.`,
+      isBilingual
+        ? `Include authentic local native script + English in each headline.`
+        : `Use crisp, poetic English copy (max 8 words) in each headline.`,
+      ``,
+      `Return ONLY valid JSON:`,
+      `{`,
+      `  "concepts": [`,
+      `    {`,
+      `      "id": "1",`,
+      `      "title": "Short 2-4 word concept name",`,
+      `      "headline": "The exact 1-2 line holiday headline to render",`,
+      `      "concept": "1 concise sentence describing the visual.",`,
+      `      "image_prompt": "Detailed 4-sentence studio photography prompt with surface, hero, accent, lighting, negative space, exact headline typography, and zero logos/AI slop."`,
+      `    }`,
+      `  ]`,
+      `}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          textModel,
+        )}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            tools: [{ google_search: {} }],
+            generationConfig: { temperature: 0.6 },
+          }),
+        },
+      );
+      if (!resp.ok) {
+        throw new BadRequestException(`Failed to pitch concepts (${resp.status}).`);
+      }
+      const data: any = await resp.json();
+      const raw =
+        data?.candidates?.[0]?.content?.parts
+          ?.map((p: any) => p?.text || '')
+          .join('')
+          .trim() || '';
+      const stripped = raw
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      const start = stripped.indexOf('{');
+      const end = stripped.lastIndexOf('}');
+      const parsed = JSON.parse(start >= 0 && end > start ? stripped.slice(start, end + 1) : stripped);
+      const concepts = Array.isArray(parsed?.concepts) ? parsed.concepts.slice(0, 3) : [];
+      return { concepts, aspectRatio, style };
+    } catch (err: any) {
+      if (err instanceof BadRequestException) throw err;
+      throw new BadRequestException('Could not generate concepts. Please try again.');
+    }
+  }
+
   async generateHolidayGreetingCard(
     user: CrmAuthUser,
     body: {
@@ -1038,23 +1154,30 @@ export class EventsService {
       country?: string;
       style?: 'cultural' | 'brand_twist';
       aspectRatio?: '1:1' | '16:9';
+      languageMode?: 'english' | 'bilingual';
       customNote?: string;
       forceRefresh?: boolean;
       refinementInstruction?: string;
       previousImageDataUrl?: string;
       previousCacheKey?: string;
       previousConcept?: string;
+      selectedConcept?: string;
+      selectedImagePrompt?: string;
+      referenceImageDataUrl?: string;
     },
   ) {
     const eventTitle = String(body?.eventTitle || '').trim();
     const refinementInstruction = String(body?.refinementInstruction || '').trim();
-    if (!eventTitle && !refinementInstruction) {
+    const hasRefUpload = Boolean(body?.referenceImageDataUrl);
+    if (!eventTitle && !refinementInstruction && !hasRefUpload && !body?.selectedImagePrompt) {
       throw new BadRequestException('Please enter a holiday or event name.');
     }
 
     const style: 'cultural' | 'brand_twist' =
       body?.style === 'brand_twist' ? 'brand_twist' : 'cultural';
     const aspectRatio: '1:1' | '16:9' = body?.aspectRatio === '16:9' ? '16:9' : '1:1';
+    const languageMode: 'english' | 'bilingual' =
+      body?.languageMode === 'bilingual' ? 'bilingual' : 'english';
     const customNote = String(body?.customNote || '').trim();
     const country = String(body?.country || '').trim();
     const year = new Date().getFullYear();
@@ -1068,7 +1191,13 @@ export class EventsService {
 
     await this.ensureGreetingCardTables();
 
-    if (!body?.forceRefresh && !customNote && !refinementInstruction) {
+    if (
+      !body?.forceRefresh &&
+      !customNote &&
+      !refinementInstruction &&
+      !body?.selectedImagePrompt &&
+      !hasRefUpload
+    ) {
       const cachedRows = await this.db.query<any[]>(
         `SELECT mime_type, image_base64, model FROM crm_event_greeting_cards WHERE cache_key = ? LIMIT 1`,
         [cacheKey],
@@ -1145,6 +1274,57 @@ export class EventsService {
       concept = concept
         ? `${concept} (Refined: ${refinementInstruction})`
         : `Refined: ${refinementInstruction}`;
+    } else if (hasRefUpload && body?.referenceImageDataUrl) {
+      const refMatch = String(body.referenceImageDataUrl).match(/^data:([^;]+);base64,(.+)$/);
+      if (refMatch) {
+        requestParts.push({
+          inlineData: { mimeType: refMatch[1], data: refMatch[2] },
+        });
+      }
+      if (style === 'brand_twist') {
+        const latexRef = this.loadLatexReferenceBase64();
+        if (latexRef) {
+          requestParts.push({
+            inlineData: { mimeType: 'image/webp', data: latexRef },
+          });
+        }
+      }
+      concept = customNote
+        ? `Adapted from inspiration: ${customNote}`
+        : `Adapted from uploaded inspiration for ${eventTitle || 'Earthfoam'}`;
+      requestParts.push({
+        text: [
+          `Use the uploaded sample holiday image as creative & mood inspiration to design a clean, agency-grade ${aspectRatio === '16:9' ? '16:9 wide banner' : '1:1 square postcard'} greeting card for Earthfoam (natural organic latex foam manufacturer) celebrating "${eventTitle || 'Holiday Greetings'}"${country ? ` (${country})` : ''}.`,
+          style === 'brand_twist'
+            ? `Cater it for Earthfoam by incorporating realistic perforated cream natural latex foam or rubber-tree leaves (using the attached latex material reference if provided).`
+            : `Keep the refined festive aesthetic and authentic colors.`,
+          languageMode === 'bilingual'
+            ? `Use bilingual local native script + English editorial typography.`
+            : `Use crisp, poetic English editorial typography.`,
+          customNote ? `User instruction: "${customNote}".` : '',
+          `Remove any third-party logos, watermarks, or cluttered clipart from the inspiration. Leave the bottom-right corner uncluttered for Earthfoam's logo overlay. Strictly NO brand name "Earthfoam" or logos in the generated image.`,
+        ]
+          .filter(Boolean)
+          .join(' '),
+      });
+    } else if (body?.selectedImagePrompt) {
+      concept = String(body.selectedConcept || `Custom concept for ${eventTitle}`).trim();
+      const promptWithGuards = `${String(body.selectedImagePrompt)} Keep bottom-right corner uncluttered. Strictly no sparkles, no clipart, no company logo, no brand name "Earthfoam", and no watermarks.`;
+      if (style === 'brand_twist') {
+        const latexRef = this.loadLatexReferenceBase64();
+        if (latexRef) {
+          requestParts.push({
+            inlineData: { mimeType: 'image/webp', data: latexRef },
+          });
+          requestParts.push({
+            text: `Use the attached photograph solely as a material texture reference for Earthfoam's authentic cream perforated pin-core natural latex foam and fresh green rubber-tree leaves (do not copy any embossed logo text). ${promptWithGuards}`,
+          });
+        } else {
+          requestParts.push({ text: promptWithGuards });
+        }
+      } else {
+        requestParts.push({ text: promptWithGuards });
+      }
     } else {
       const directed = await this.createArtDirectorPrompt({
         apiKey,
@@ -1152,6 +1332,7 @@ export class EventsService {
         country,
         style,
         aspectRatio,
+        languageMode,
         customNote,
       });
       concept = directed.concept;
