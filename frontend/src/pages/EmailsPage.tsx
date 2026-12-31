@@ -380,15 +380,14 @@ export const EmailsPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="px-3 sm:px-4 py-2.5 border-b border-border-subtle bg-white shrink-0">
-                <EmailAiSummary
-                  companyId={activeThread.companyId}
-                  companyName={activeThread.companyName}
-                  compact
-                />
-              </div>
-
               <div className="p-4 space-y-2.5 overflow-y-auto flex-1">
+                <div className="pb-2.5 border-b border-border-subtle">
+                  <EmailAiSummary
+                    companyId={activeThread.companyId}
+                    companyName={activeThread.companyName}
+                    compact
+                  />
+                </div>
                 {activeThread.messages.map((m, idx) => {
                   const isLast = idx === activeThread.messages.length - 1;
                   const msgOpen = expandedMessages[m.id] ?? isLast;

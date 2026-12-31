@@ -231,8 +231,8 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
       {!loading && data?.summary && !collapsed ? (
         <div
           className={`rounded-xl border border-border-subtle bg-surface-subtle/50 ${
-            compact ? 'p-3' : 'p-3.5'
-          } space-y-3`}
+            compact ? 'p-2.5' : 'p-3'
+          } space-y-2`}
         >
           {/* Status & Sentiment Header */}
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -246,15 +246,15 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
                   data.summary.reply_status?.status_label ||
                   (data.summary.reply_status?.has_customer_reply
                     ? 'Customer Replied'
-                    : 'No Customer Reply')
+                    : 'No Reply Yet')
                 }
                 tone={data.summary.reply_status?.has_customer_reply ? 'info' : 'warning'}
               />
             </div>
             <div className="text-[11px] text-muted">
               {companyName ? `${companyName} · ` : ''}
-              Analyzed {data.emails_analyzed} email{data.emails_analyzed === 1 ? '' : 's'} (
-              {data.inbound_count} in / {data.outbound_count} out)
+              {data.emails_analyzed} email{data.emails_analyzed === 1 ? '' : 's'} ({data.inbound_count} in /{' '}
+              {data.outbound_count} out)
               {data.date_range?.from && data.date_range?.to
                 ? ` · ${formatDate(data.date_range.from)} – ${formatDate(data.date_range.to)}`
                 : ''}
@@ -262,32 +262,28 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
           </div>
 
           {/* Executive Overview */}
-          <div className="text-xs text-ink leading-relaxed bg-white rounded-lg p-2.5 border border-border-subtle">
-            {data.summary.overview}
-          </div>
+          <p className="text-xs text-ink leading-snug">{data.summary.overview}</p>
 
-          {/* Reply Status & Sentiment Explanation */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-            <div className="bg-white rounded-lg p-2.5 border border-border-subtle space-y-0.5">
-              <div className="text-[11px] font-bold text-muted flex items-center gap-1">
-                <MessageSquareReply className="w-3.5 h-3.5 text-brand-text" />
-                Reply Status
-              </div>
-              <div className="text-body leading-snug">{data.summary.reply_status?.detail}</div>
-            </div>
-            <div className="bg-white rounded-lg p-2.5 border border-border-subtle space-y-0.5">
-              <div className="text-[11px] font-bold text-muted">Customer Tone</div>
-              <div className="text-body leading-snug">{data.summary.sentiment?.reason}</div>
-            </div>
+          {/* Compact Reply & Tone Readout */}
+          <div className="text-[11px] text-muted flex flex-wrap items-center gap-x-3 gap-y-0.5">
+            {data.summary.reply_status?.detail ? (
+              <span className="inline-flex items-center gap-1">
+                <MessageSquareReply className="w-3 h-3 text-brand-text shrink-0" />
+                <span>{data.summary.reply_status.detail}</span>
+              </span>
+            ) : null}
+            {data.summary.sentiment?.reason ? (
+              <span>· Tone: {data.summary.sentiment.reason}</span>
+            ) : null}
           </div>
 
           {/* Key Points & Next Steps */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
             {data.summary.key_points?.length > 0 ? (
-              <div className="bg-white rounded-lg p-2.5 border border-border-subtle space-y-1.5">
-                <div className="text-[11px] font-extrabold text-ink">Key Points Discussed</div>
-                <ul className="list-disc pl-4 space-y-1 text-body leading-snug">
-                  {data.summary.key_points.map((pt, idx) => (
+              <div className="bg-white rounded-lg p-2 border border-border-subtle space-y-1">
+                <div className="text-[11px] font-extrabold text-ink">Key Points</div>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-body leading-snug">
+                  {data.summary.key_points.slice(0, 4).map((pt, idx) => (
                     <li key={idx}>{pt}</li>
                   ))}
                 </ul>
@@ -295,10 +291,10 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
             ) : null}
 
             {data.summary.next_steps?.length > 0 ? (
-              <div className="bg-white rounded-lg p-2.5 border border-border-subtle space-y-1.5">
-                <div className="text-[11px] font-extrabold text-ink">Recommended Next Steps</div>
-                <ul className="list-disc pl-4 space-y-1 text-body leading-snug">
-                  {data.summary.next_steps.map((step, idx) => (
+              <div className="bg-white rounded-lg p-2 border border-border-subtle space-y-1">
+                <div className="text-[11px] font-extrabold text-ink">Next Steps</div>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-body leading-snug">
+                  {data.summary.next_steps.slice(0, 3).map((step, idx) => (
                     <li key={idx}>{step}</li>
                   ))}
                 </ul>
