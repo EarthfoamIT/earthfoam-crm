@@ -5,7 +5,7 @@ import { Globe, Building2, TrendingUp, DollarSign, CalendarCheck, CalendarDays, 
 import api from '@/lib/api';
 import { formatDate } from '@/lib/date';
 import { useAuth } from '@/context/AuthContext';
-import { Button, Card, Modal, StatusChip } from '@/components/ui';
+import { Button, Card, Modal, Skeleton, StatusChip } from '@/components/ui';
 import { WorldMapCard } from '@/components/WorldMapCard';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -44,7 +44,7 @@ export const DashboardPage: React.FC = () => {
     },
   });
 
-  const { data: eventsData } = useQuery({
+  const { data: eventsData, isLoading: eventsLoading } = useQuery({
     queryKey: ['dashboard-upcoming-events', division],
     queryFn: async () => {
       const p = new URLSearchParams({ days: '30' });
@@ -75,15 +75,24 @@ export const DashboardPage: React.FC = () => {
             <div className="h-9 w-9 rounded-xl bg-brand-bg text-brand-text flex items-center justify-center shrink-0">
               <Building2 className="w-4 h-4" />
             </div>
-            <div>
+            <div className="min-w-0 flex-1">
               <div className="text-[11px] font-semibold text-muted uppercase">Total Accounts</div>
-              <div className="text-lg font-extrabold text-ink leading-tight">
-                {isLoading ? '—' : Number(cs.total_companies || 0)}
-              </div>
-              <div className="text-[10px] text-muted">
-                {cs.current_count || 0} Current · {cs.sample_count || 0} Sample ·{' '}
-                {cs.potential_count || 0} Potential
-              </div>
+              {isLoading ? (
+                <div className="space-y-1.5 mt-1">
+                  <Skeleton className="h-5 w-16" />
+                  <Skeleton className="h-2.5 w-36" />
+                </div>
+              ) : (
+                <>
+                  <div className="text-lg font-extrabold text-ink leading-tight">
+                    {Number(cs.total_companies || 0)}
+                  </div>
+                  <div className="text-[10px] text-muted">
+                    {cs.current_count || 0} Current · {cs.sample_count || 0} Sample ·{' '}
+                    {cs.potential_count || 0} Potential
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </Card>
@@ -93,12 +102,21 @@ export const DashboardPage: React.FC = () => {
             <div className="h-9 w-9 rounded-xl bg-[#E0F2FE] text-[#075985] flex items-center justify-center shrink-0">
               <TrendingUp className="w-4 h-4" />
             </div>
-            <div>
+            <div className="min-w-0 flex-1">
               <div className="text-[11px] font-semibold text-muted uppercase">Open Opportunities</div>
-              <div className="text-lg font-extrabold text-ink leading-tight">
-                {isLoading ? '—' : Number(os.open_opps || 0)}
-              </div>
-              <div className="text-[10px] text-muted">Active deals in pipeline</div>
+              {isLoading ? (
+                <div className="space-y-1.5 mt-1">
+                  <Skeleton className="h-5 w-12" />
+                  <Skeleton className="h-2.5 w-28" />
+                </div>
+              ) : (
+                <>
+                  <div className="text-lg font-extrabold text-ink leading-tight">
+                    {Number(os.open_opps || 0)}
+                  </div>
+                  <div className="text-[10px] text-muted">Active deals in pipeline</div>
+                </>
+              )}
             </div>
           </div>
         </Card>
@@ -108,12 +126,21 @@ export const DashboardPage: React.FC = () => {
             <div className="h-9 w-9 rounded-xl bg-[#DCFCE7] text-[#166534] flex items-center justify-center shrink-0">
               <DollarSign className="w-4 h-4" />
             </div>
-            <div>
+            <div className="min-w-0 flex-1">
               <div className="text-[11px] font-semibold text-muted uppercase">Pipeline Value (USD)</div>
-              <div className="text-lg font-extrabold text-ink leading-tight">
-                ${Number(os.pipeline_usd || 0).toLocaleString()}
-              </div>
-              <div className="text-[10px] text-muted">Total open deal value</div>
+              {isLoading ? (
+                <div className="space-y-1.5 mt-1">
+                  <Skeleton className="h-5 w-24" />
+                  <Skeleton className="h-2.5 w-28" />
+                </div>
+              ) : (
+                <>
+                  <div className="text-lg font-extrabold text-ink leading-tight">
+                    ${Number(os.pipeline_usd || 0).toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-muted">Total open deal value</div>
+                </>
+              )}
             </div>
           </div>
         </Card>
@@ -123,17 +150,26 @@ export const DashboardPage: React.FC = () => {
             <div className="h-9 w-9 rounded-xl bg-[#FEF3C7] text-[#92400E] flex items-center justify-center shrink-0">
               <CalendarCheck className="w-4 h-4" />
             </div>
-            <div>
+            <div className="min-w-0 flex-1">
               <div className="text-[11px] font-semibold text-muted uppercase">
                 Likely to Win (≥ 70%)
               </div>
-              <div className="text-lg font-extrabold text-ink leading-tight">
-                ${Number(os.likely_usd || 0).toLocaleString()}
-              </div>
-              <div className="text-[10px] text-muted">
-                {Number(os.likely_count || 0)} high-confidence{' '}
-                {Number(os.likely_count || 0) === 1 ? 'deal' : 'deals'}
-              </div>
+              {isLoading ? (
+                <div className="space-y-1.5 mt-1">
+                  <Skeleton className="h-5 w-20" />
+                  <Skeleton className="h-2.5 w-32" />
+                </div>
+              ) : (
+                <>
+                  <div className="text-lg font-extrabold text-ink leading-tight">
+                    ${Number(os.likely_usd || 0).toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-muted">
+                    {Number(os.likely_count || 0)} high-confidence{' '}
+                    {Number(os.likely_count || 0) === 1 ? 'deal' : 'deals'}
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </Card>
@@ -164,7 +200,25 @@ export const DashboardPage: React.FC = () => {
             </div>
           }
         >
-          {byCloseMonth.length === 0 ? (
+          {isLoading ? (
+            <div className="space-y-2">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div
+                  key={`sk-month-${i}`}
+                  className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Skeleton className="h-3.5 w-16" />
+                      <Skeleton className="h-3.5 w-12 rounded-full" />
+                    </div>
+                    <Skeleton className="h-3.5 w-24" />
+                  </div>
+                  <Skeleton className="h-2 w-full rounded-full" />
+                </div>
+              ))}
+            </div>
+          ) : byCloseMonth.length === 0 ? (
             <div className="py-8 text-center text-xs text-muted">
               <CalendarCheck className="w-6 h-6 mx-auto mb-1.5 text-muted/60" />
               No open opportunities to forecast yet.
@@ -233,20 +287,35 @@ export const DashboardPage: React.FC = () => {
 
         <Card title="Pipeline by Stage" subtitle="Open opportunities normalized in USD">
           <div className="space-y-2 max-h-64 overflow-y-auto">
-            {(data?.byStage || []).map((st: any) => (
-              <div
-                key={st.stage_id}
-                className="flex items-center justify-between p-2 rounded-xl bg-surface-subtle border border-border-subtle"
-              >
-                <div>
-                  <div className="text-xs font-bold text-ink">{st.stage_name}</div>
-                  <div className="text-[11px] text-muted">{st.deal_count} deal(s)</div>
+            {isLoading ? (
+              Array.from({ length: 5 }).map((_, i) => (
+                <div
+                  key={`sk-stage-${i}`}
+                  className="flex items-center justify-between p-2 rounded-xl bg-surface-subtle border border-border-subtle"
+                >
+                  <div className="space-y-1.5">
+                    <Skeleton className="h-3.5 w-28" />
+                    <Skeleton className="h-2.5 w-14" />
+                  </div>
+                  <Skeleton className="h-3.5 w-16" />
                 </div>
-                <div className="text-xs font-extrabold text-ink">
-                  ${Number(st.total_usd || 0).toLocaleString()}
+              ))
+            ) : (
+              (data?.byStage || []).map((st: any) => (
+                <div
+                  key={st.stage_id}
+                  className="flex items-center justify-between p-2 rounded-xl bg-surface-subtle border border-border-subtle"
+                >
+                  <div>
+                    <div className="text-xs font-bold text-ink">{st.stage_name}</div>
+                    <div className="text-[11px] text-muted">{st.deal_count} deal(s)</div>
+                  </div>
+                  <div className="text-xs font-extrabold text-ink">
+                    ${Number(st.total_usd || 0).toLocaleString()}
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </Card>
       </div>
@@ -262,7 +331,25 @@ export const DashboardPage: React.FC = () => {
           </Button>
         }
       >
-        {upcomingEvents.length === 0 ? (
+        {eventsLoading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <div
+                key={`sk-ev-${i}`}
+                className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2.5"
+              >
+                <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                  <Skeleton className="w-10 h-10 rounded-lg shrink-0" />
+                  <div className="space-y-1.5 flex-1">
+                    <Skeleton className="h-3.5 w-32" />
+                    <Skeleton className="h-2.5 w-24" />
+                  </div>
+                </div>
+                <Skeleton className="h-6 w-14 rounded-full shrink-0" />
+              </div>
+            ))}
+          </div>
+        ) : upcomingEvents.length === 0 ? (
           <div className="py-4 text-center text-xs text-muted">
             No key greeting events in the next 30 days.
           </div>
@@ -380,7 +467,25 @@ export const DashboardPage: React.FC = () => {
           </div>
         }
       >
-        {breakdownView === 'region' ? (
+        {isLoading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div
+                key={`sk-region-${i}`}
+                className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2"
+              >
+                <div className="space-y-1.5">
+                  <Skeleton className="h-3.5 w-28" />
+                  <Skeleton className="h-2.5 w-20" />
+                </div>
+                <div className="flex items-center gap-1">
+                  <Skeleton className="h-5 w-12 rounded-full" />
+                  <Skeleton className="h-5 w-12 rounded-full" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : breakdownView === 'region' ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
             {(data?.byRegion || []).map((row: any) => (
               <button
@@ -468,7 +573,21 @@ export const DashboardPage: React.FC = () => {
         }
       >
         {loadingMonthDeals ? (
-          <div className="py-8 text-center text-xs text-muted">Loading deals...</div>
+          <div className="space-y-2 py-2">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div
+                key={`sk-deal-${i}`}
+                className="flex items-center justify-between gap-3 py-2 border-b border-border-subtle"
+              >
+                <div className="space-y-1.5 flex-1">
+                  <Skeleton className="h-3.5 w-44" />
+                  <Skeleton className="h-2.5 w-28" />
+                </div>
+                <Skeleton className="h-5 w-16 rounded-full" />
+                <Skeleton className="h-3.5 w-16" />
+              </div>
+            ))}
+          </div>
         ) : monthDeals.length === 0 ? (
           <div className="py-8 text-center text-xs text-muted">
             No open deals found for this month.

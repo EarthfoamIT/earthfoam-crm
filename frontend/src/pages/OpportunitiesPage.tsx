@@ -31,7 +31,7 @@ import {
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { canAccess } from '@/lib/permissions';
-import { Button, DataTable, Modal, SearchSelect, StatusChip } from '@/components/ui';
+import { Button, DataTable, Modal, SearchSelect, Skeleton, StatusChip } from '@/components/ui';
 import { formatDate, formatDateTime } from '@/lib/date';
 
 function formatDueBadge(opp: any) {
@@ -492,6 +492,35 @@ export const OpportunitiesPage: React.FC = () => {
       </div>
 
       {viewMode === 'kanban' ? (
+        isLoading ? (
+          <div className="flex gap-2.5 overflow-x-auto pb-3">
+            {Array.from({ length: 4 }).map((_, colIdx) => (
+              <div
+                key={`sk-col-${colIdx}`}
+                className="w-72 shrink-0 rounded-xl bg-surface-subtle border border-border-subtle p-2.5 space-y-2"
+              >
+                <div className="flex items-center justify-between">
+                  <Skeleton className="h-3.5 w-24" />
+                  <Skeleton className="h-4 w-6 rounded-full" />
+                </div>
+                <Skeleton className="h-2.5 w-32" />
+                {Array.from({ length: 3 }).map((_, cardIdx) => (
+                  <div
+                    key={`sk-card-${colIdx}-${cardIdx}`}
+                    className="p-2.5 rounded-xl bg-white border border-border-subtle space-y-2"
+                  >
+                    <Skeleton className="h-3.5 w-44" />
+                    <Skeleton className="h-3 w-28" />
+                    <div className="flex items-center justify-between pt-1">
+                      <Skeleton className="h-3 w-16" />
+                      <Skeleton className="h-4 w-10 rounded-full" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        ) : (
         <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
           <div className="flex gap-2.5 overflow-x-auto snap-x snap-mandatory pb-3">
             {stages.map((st: any) => (
@@ -511,6 +540,7 @@ export const OpportunitiesPage: React.FC = () => {
             ) : null}
           </DragOverlay>
         </DndContext>
+        )
       ) : (
         <DataTable
           screenKey="opportunities"

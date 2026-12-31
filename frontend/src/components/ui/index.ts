@@ -5,5 +5,6 @@ export { Modal } from './Modal';
 export { MultiSearchSelect } from './MultiSearchSelect';
 export { RichTextEditor } from './RichTextEditor';
 export { SearchSelect } from './SearchSelect';
+export { Skeleton } from './Skeleton';
 export { SlideOverDrawer } from './SlideOverDrawer';
 export { StatusChip, customerTypeTone } from './StatusChip';

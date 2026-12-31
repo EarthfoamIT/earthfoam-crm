@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { CalendarDays, Globe, Mail, Plus, Sparkles, Trash2 } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
-import { Button, Card, Modal, SearchSelect, StatusChip } from '@/components/ui';
+import { Button, Card, Modal, SearchSelect, Skeleton, StatusChip } from '@/components/ui';
 import { canAccess } from '@/lib/permissions';
 
 const MONTH_NAMES = [
@@ -302,8 +302,21 @@ export const EventsPage: React.FC = () => {
 
       {/* Month-Grouped Timeline */}
       {isLoading ? (
-        <Card>
-          <div className="py-10 text-center text-xs text-muted">Loading upcoming events...</div>
+        <Card title="Loading Upcoming Events">
+          <div className="divide-y divide-border-subtle">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={`sk-ev-row-${i}`} className="py-2.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 flex-1 min-w-0">
+                  <Skeleton className="w-11 h-11 rounded-xl shrink-0" />
+                  <div className="space-y-1.5 flex-1">
+                    <Skeleton className="h-3.5 w-48" />
+                    <Skeleton className="h-3 w-32" />
+                  </div>
+                </div>
+                <Skeleton className="h-7 w-28 rounded-full shrink-0" />
+              </div>
+            ))}
+          </div>
         </Card>
       ) : groupedByMonth.length === 0 ? (
         <Card>

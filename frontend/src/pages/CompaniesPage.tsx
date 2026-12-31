@@ -30,6 +30,7 @@ import {
   Modal,
   MultiSearchSelect,
   SearchSelect,
+  Skeleton,
   SlideOverDrawer,
   StatusChip,
   customerTypeTone,
@@ -176,7 +177,7 @@ export const CompaniesPage: React.FC = () => {
     },
   });
 
-  const { data: detail } = useQuery({
+  const { data: detail, isLoading: detailLoading } = useQuery({
     queryKey: ['company-detail', selectedId],
     enabled: Boolean(selectedId),
     queryFn: async () => (await api.get(`/companies/${selectedId}`)).data,
@@ -1351,6 +1352,27 @@ export const CompaniesPage: React.FC = () => {
                 </div>
               </div>
             ) : null}
+          </div>
+        ) : detailLoading ? (
+          <div className="space-y-4 py-2">
+            <div className="flex gap-2 pb-2 border-b border-border-subtle">
+              <Skeleton className="h-7 w-28 rounded-full" />
+              <Skeleton className="h-7 w-20 rounded-full" />
+              <Skeleton className="h-7 w-24 rounded-full" />
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 p-3 rounded-xl bg-surface-subtle border border-border-subtle">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div key={`sk-det-${i}`} className="space-y-1.5">
+                  <Skeleton className="h-2.5 w-16" />
+                  <Skeleton className="h-3.5 w-24" />
+                </div>
+              ))}
+            </div>
+            <div className="space-y-2">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <Skeleton key={`sk-ct-${i}`} className="h-12 w-full rounded-xl" />
+              ))}
+            </div>
           </div>
         ) : null}
       </SlideOverDrawer>

@@ -592,14 +592,25 @@ export function DataTable<T>({
             </thead>
             <tbody className="divide-y divide-border-subtle">
               {loading ? (
-                <tr>
-                  <td
-                    colSpan={table.getVisibleLeafColumns().length}
-                    className="py-10 text-center text-xs text-muted"
-                  >
-                    Loading...
-                  </td>
-                </tr>
+                Array.from({ length: 8 }).map((_, rIdx) => (
+                  <tr key={`sk-row-${rIdx}`} aria-hidden="true">
+                    {table.getVisibleLeafColumns().map((col, cIdx) => (
+                      <td key={`sk-cell-${rIdx}-${col.id}`} className="px-2.5 py-2.5">
+                        <div
+                          className={`h-3.5 animate-pulse rounded bg-border-subtle/80 ${
+                            cIdx === 0
+                              ? 'w-32'
+                              : (rIdx + cIdx) % 3 === 0
+                                ? 'w-20'
+                                : (rIdx + cIdx) % 2 === 0
+                                  ? 'w-14'
+                                  : 'w-24'
+                          }`}
+                        />
+                      </td>
+                    ))}
+                  </tr>
+                ))
               ) : table.getRowModel().rows.length === 0 ? (
                 <tr>
                   <td

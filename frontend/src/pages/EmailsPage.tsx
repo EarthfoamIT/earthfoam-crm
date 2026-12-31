@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
-import { Button, Card, SearchSelect, StatusChip } from '@/components/ui';
+import { Button, Card, SearchSelect, Skeleton, StatusChip } from '@/components/ui';
 import { EmailMessageCard } from '@/components/EmailMessageCard';
 import { formatDate } from '@/lib/date';
 import { normalizeThreadSubject, splitQuotedReply } from '@/lib/emailFormat';
@@ -226,7 +226,18 @@ export const EmailsPage: React.FC = () => {
           </div>
           <div className="overflow-y-auto divide-y divide-border-subtle flex-1">
             {isLoading ? (
-              <div className="p-6 text-center text-xs text-muted">Loading emails...</div>
+              <div className="divide-y divide-border-subtle">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div key={`sk-thread-${i}`} className="p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <Skeleton className="h-3 w-28" />
+                      <Skeleton className="h-2.5 w-14" />
+                    </div>
+                    <Skeleton className="h-3.5 w-44" />
+                    <Skeleton className="h-2.5 w-full" />
+                  </div>
+                ))}
+              </div>
             ) : threads.length === 0 ? (
               <div className="p-8 text-center text-xs text-muted space-y-1.5">
                 <Inbox className="w-6 h-6 mx-auto text-muted/60" />
@@ -290,7 +301,24 @@ export const EmailsPage: React.FC = () => {
             mobileShowThread ? 'flex' : 'hidden lg:flex'
           }`}
         >
-          {!activeThread ? (
+          {isLoading ? (
+            <div className="p-4 space-y-3">
+              <div className="pb-3 border-b border-border-subtle space-y-1.5">
+                <Skeleton className="h-4 w-56" />
+                <Skeleton className="h-3 w-36" />
+              </div>
+              {Array.from({ length: 3 }).map((_, i) => (
+                <div key={`sk-msg-${i}`} className="p-3 rounded-xl border border-border-subtle space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Skeleton className="h-3.5 w-40" />
+                    <Skeleton className="h-3 w-24" />
+                  </div>
+                  <Skeleton className="h-3 w-full" />
+                  <Skeleton className="h-3 w-4/5" />
+                </div>
+              ))}
+            </div>
+          ) : !activeThread ? (
             <div className="p-12 text-center text-xs text-muted space-y-2 m-auto">
               <Mail className="w-8 h-8 mx-auto text-muted/50" />
               <div className="font-semibold text-ink">Select a conversation to read</div>
