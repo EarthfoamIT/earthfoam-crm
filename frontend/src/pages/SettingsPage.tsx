@@ -52,6 +52,8 @@ export const SettingsPage: React.FC = () => {
   const [accessUserId, setAccessUserId] = useState<number | null>(null);
   const [accessSearch, setAccessSearch] = useState('');
   const [editUser, setEditUser] = useState<any | null>(null);
+  const [editUserTab, setEditUserTab] = useState<'profile' | 'access'>('profile');
+  const [inviteTab, setInviteTab] = useState<'profile' | 'access'>('profile');
   const [editUserError, setEditUserError] = useState<string | null>(null);
   const [teamModal, setTeamModal] = useState<any | null>(null);
   const [membersTeam, setMembersTeam] = useState<any | null>(null);
@@ -378,6 +380,7 @@ export const SettingsPage: React.FC = () => {
               size="sm"
               onClick={() => {
                 setInviteSummary(null);
+                setInviteTab('profile');
                 setInviteOpen(true);
               }}
             >
@@ -478,7 +481,8 @@ export const SettingsPage: React.FC = () => {
             loading={usersLoading}
             onRowClick={
               isAdmin
-                ? (u) =>
+                ? (u) => {
+                    setEditUserTab('profile');
                     setEditUser({
                       ...u,
                       erp_company_id: u.erp_company_id === null ? '' : String(u.erp_company_id),
@@ -490,7 +494,8 @@ export const SettingsPage: React.FC = () => {
                         ? String(u.managed_countries).split(',').map((s: string) => s.trim()).filter(Boolean)
                         : [],
                       permissions: getUserPermissions(u),
-                    })
+                    });
+                  }
                 : undefined
             }
             toolbarExtra={
@@ -955,6 +960,7 @@ export const SettingsPage: React.FC = () => {
         onClose={() => {
           setEditUser(null);
           setEditUserError(null);
+          setEditUserTab('profile');
         }}
         title={`Edit User — ${editUser?.full_name || ''}`}
         footer={
@@ -964,6 +970,7 @@ export const SettingsPage: React.FC = () => {
               onClick={() => {
                 setEditUser(null);
                 setEditUserError(null);
+                setEditUserTab('profile');
               }}
             >
               Cancel
@@ -981,7 +988,40 @@ export const SettingsPage: React.FC = () => {
                 {editUserError}
               </div>
             ) : null}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+
+            {/* Modal Tabs */}
+            <div className="flex items-center gap-1 border-b border-border-subtle pb-2">
+              <button
+                type="button"
+                onClick={() => setEditUserTab('profile')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  editUserTab === 'profile'
+                    ? 'bg-brand-soft text-brand-text'
+                    : 'text-muted hover:text-ink hover:bg-surface-subtle'
+                }`}
+              >
+                Profile &amp; Teams
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditUserTab('access')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  editUserTab === 'access'
+                    ? 'bg-brand-soft text-brand-text'
+                    : 'text-muted hover:text-ink hover:bg-surface-subtle'
+                }`}
+              >
+                <span>Access &amp; Permissions</span>
+                {(() => {
+                  const s = summarizePermissions(editUser);
+                  return s.label !== 'Full Access' ? (
+                    <StatusChip label={s.label} tone={s.tone} />
+                  ) : null;
+                })()}
+              </button>
+            </div>
+
+            <div className={editUserTab === 'profile' ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5' : 'hidden'}>
               <div>
                 <label className="font-bold text-ink block mb-1">Full Name</label>
                 <input
@@ -1096,72 +1136,106 @@ export const SettingsPage: React.FC = () => {
                   placeholder="Select managed countries..."
                 />
               </div>
+            </div>
 
-              <div className="sm:col-span-2 pt-2 border-t border-border-subtle space-y-2">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="font-bold text-ink">Module Access Levels</span>
-                  {editUser.role !== 'SUPER_ADMIN' && editUser.role !== 'DIVISION_ADMIN' ? (
-                    <div className="flex items-center gap-1 flex-wrap">
-                      {ACCESS_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() =>
-                            setEditUser({
-                              ...editUser,
-                              permissions: { ...preset.permissions },
-                            })
-                          }
-                          className="px-2 py-0.5 rounded-full border border-border bg-surface-subtle text-[10px] font-semibold text-ink hover:bg-brand-soft hover:text-brand-text"
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
+            {/* Access & Permissions Tab */}
+            <div className={editUserTab === 'access' ? 'space-y-3' : 'hidden'}>
+              {editUser.role === 'SUPER_ADMIN' || editUser.role === 'DIVISION_ADMIN' ? (
+                <div className="p-3 rounded-xl bg-surface-subtle border border-border-subtle text-xs text-muted">
+                  <div className="font-bold text-ink mb-0.5">Administrator Access</div>
+                  {editUser.role === 'SUPER_ADMIN' ? 'Super Admins' : 'Division Admins'} always have
+                  Full Access across Companies, People, Opportunities, and Campaigns.
                 </div>
-                {editUser.role === 'SUPER_ADMIN' || editUser.role === 'DIVISION_ADMIN' ? (
-                  <div className="p-2 rounded-lg bg-surface-subtle border border-border-subtle text-[11px] text-muted">
-                    Admins always have Full Access across all modules.
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] font-semibold text-muted">Quick Presets:</span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {ACCESS_PRESETS.map((preset) => {
+                        const perms = editUser.permissions || DEFAULT_PERMISSIONS;
+                        const isMatch = MODULE_ROWS.every(
+                          (m) => perms[m.key] === preset.permissions[m.key],
+                        );
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() =>
+                              setEditUser({
+                                ...editUser,
+                                permissions: { ...preset.permissions },
+                              })
+                            }
+                            className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors ${
+                              isMatch
+                                ? 'bg-brand-solid text-white border-brand-solid'
+                                : 'bg-white border-border text-body hover:bg-surface-subtle'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                ) : (
-                  <div className="divide-y divide-border-subtle border border-border-subtle rounded-xl bg-surface-subtle/50">
+                  <div className="divide-y divide-border-subtle border border-border-subtle rounded-xl bg-white overflow-hidden">
                     {MODULE_ROWS.map((mod) => {
                       const perms = editUser.permissions || DEFAULT_PERMISSIONS;
+                      const currentVal = perms[mod.key] || 'FULL';
                       return (
                         <div
                           key={mod.key}
-                          className="px-2.5 py-2 flex items-center justify-between gap-2"
+                          className="px-3 py-2.5 flex items-center justify-between gap-3 flex-wrap"
                         >
                           <div className="min-w-0">
                             <div className="font-bold text-ink">{mod.label}</div>
-                            <div className="text-[10px] text-muted truncate">{mod.hint}</div>
+                            <div className="text-[11px] text-muted">{mod.hint}</div>
                           </div>
-                          <select
-                            value={perms[mod.key] || 'FULL'}
-                            onChange={(e) =>
-                              setEditUser({
-                                ...editUser,
-                                permissions: {
-                                  ...perms,
-                                  [mod.key]: e.target.value as AccessLevel,
-                                },
-                              })
-                            }
-                            className="h-7 rounded-lg border border-border bg-white px-2 text-xs font-semibold text-ink shrink-0"
-                          >
-                            {LEVEL_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="inline-flex rounded-lg border border-border bg-surface-subtle p-0.5 shrink-0">
+                            {LEVEL_OPTIONS.map((opt) => {
+                              const active = currentVal === opt.value;
+                              const shortLabel =
+                                opt.value === 'NONE'
+                                  ? 'None'
+                                  : opt.value === 'VIEW'
+                                    ? 'View'
+                                    : opt.value === 'EDIT'
+                                      ? 'Edit'
+                                      : 'Full';
+                              const activeCls =
+                                opt.value === 'NONE'
+                                  ? 'bg-[#FDE8E7] text-[#B42318] shadow-sm'
+                                  : opt.value === 'VIEW'
+                                    ? 'bg-[#E0F2FE] text-[#075985] shadow-sm'
+                                    : 'bg-brand-solid text-white shadow-sm';
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  onClick={() =>
+                                    setEditUser({
+                                      ...editUser,
+                                      permissions: {
+                                        ...perms,
+                                        [mod.key]: opt.value as AccessLevel,
+                                      },
+                                    })
+                                  }
+                                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                                    active ? activeCls : 'text-muted hover:text-ink'
+                                  }`}
+                                >
+                                  {shortLabel}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       );
                     })}
                   </div>
-                )}
-              </div>
+                </>
+              )}
             </div>
           </form>
         ) : null}
@@ -1301,7 +1375,31 @@ export const SettingsPage: React.FC = () => {
           </div>
         ) : (
         <form id="invite-user-form" onSubmit={handleInvite} className="space-y-3 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="flex items-center gap-1 border-b border-border-subtle pb-2">
+            <button
+              type="button"
+              onClick={() => setInviteTab('profile')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                inviteTab === 'profile'
+                  ? 'bg-brand-soft text-brand-text'
+                  : 'text-muted hover:text-ink hover:bg-surface-subtle'
+              }`}
+            >
+              Profile &amp; Teams
+            </button>
+            <button
+              type="button"
+              onClick={() => setInviteTab('access')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                inviteTab === 'access'
+                  ? 'bg-brand-soft text-brand-text'
+                  : 'text-muted hover:text-ink hover:bg-surface-subtle'
+              }`}
+            >
+              Access &amp; Permissions
+            </button>
+          </div>
+          <div className={inviteTab === 'profile' ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5' : 'hidden'}>
             <div>
               <label className="font-bold text-ink block mb-1">Full Name *</label>
               <input
@@ -1399,69 +1497,102 @@ export const SettingsPage: React.FC = () => {
                 placeholder="Select managed countries..."
               />
             </div>
+          </div>
 
-            <div className="sm:col-span-2 pt-2 border-t border-border-subtle space-y-2">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="font-bold text-ink">Module Access Levels</span>
-                {inviteForm.role !== 'SUPER_ADMIN' && inviteForm.role !== 'DIVISION_ADMIN' ? (
-                  <div className="flex items-center gap-1 flex-wrap">
-                    {ACCESS_PRESETS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() =>
-                          setInviteForm({
-                            ...inviteForm,
-                            permissions: { ...preset.permissions },
-                          })
-                        }
-                        className="px-2 py-0.5 rounded-full border border-border bg-surface-subtle text-[10px] font-semibold text-ink hover:bg-brand-soft hover:text-brand-text"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
+          <div className={inviteTab === 'access' ? 'space-y-3' : 'hidden'}>
+            {inviteForm.role === 'SUPER_ADMIN' || inviteForm.role === 'DIVISION_ADMIN' ? (
+              <div className="p-3 rounded-xl bg-surface-subtle border border-border-subtle text-xs text-muted">
+                <div className="font-bold text-ink mb-0.5">Administrator Access</div>
+                Admins always have Full Access across Companies, People, Opportunities, and Campaigns.
               </div>
-              {inviteForm.role === 'SUPER_ADMIN' || inviteForm.role === 'DIVISION_ADMIN' ? (
-                <div className="p-2 rounded-lg bg-surface-subtle border border-border-subtle text-[11px] text-muted">
-                  Admins always have Full Access across all modules.
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-semibold text-muted">Quick Presets:</span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {ACCESS_PRESETS.map((preset) => {
+                      const isMatch = MODULE_ROWS.every(
+                        (m) => inviteForm.permissions[m.key] === preset.permissions[m.key],
+                      );
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            setInviteForm({
+                              ...inviteForm,
+                              permissions: { ...preset.permissions },
+                            })
+                          }
+                          className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors ${
+                            isMatch
+                              ? 'bg-brand-solid text-white border-brand-solid'
+                              : 'bg-white border-border text-body hover:bg-surface-subtle'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              ) : (
-                <div className="divide-y divide-border-subtle border border-border-subtle rounded-xl bg-surface-subtle/50">
-                  {MODULE_ROWS.map((mod) => (
-                    <div
-                      key={mod.key}
-                      className="px-2.5 py-2 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-bold text-ink">{mod.label}</div>
-                        <div className="text-[10px] text-muted truncate">{mod.hint}</div>
-                      </div>
-                      <select
-                        value={inviteForm.permissions[mod.key]}
-                        onChange={(e) =>
-                          setInviteForm({
-                            ...inviteForm,
-                            permissions: {
-                              ...inviteForm.permissions,
-                              [mod.key]: e.target.value as AccessLevel,
-                            },
-                          })
-                        }
-                        className="h-7 rounded-lg border border-border bg-white px-2 text-xs font-semibold text-ink shrink-0"
+                <div className="divide-y divide-border-subtle border border-border-subtle rounded-xl bg-white overflow-hidden">
+                  {MODULE_ROWS.map((mod) => {
+                    const currentVal = inviteForm.permissions[mod.key];
+                    return (
+                      <div
+                        key={mod.key}
+                        className="px-3 py-2.5 flex items-center justify-between gap-3 flex-wrap"
                       >
-                        {LEVEL_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
+                        <div className="min-w-0">
+                          <div className="font-bold text-ink">{mod.label}</div>
+                          <div className="text-[11px] text-muted">{mod.hint}</div>
+                        </div>
+                        <div className="inline-flex rounded-lg border border-border bg-surface-subtle p-0.5 shrink-0">
+                          {LEVEL_OPTIONS.map((opt) => {
+                            const active = currentVal === opt.value;
+                            const shortLabel =
+                              opt.value === 'NONE'
+                                ? 'None'
+                                : opt.value === 'VIEW'
+                                  ? 'View'
+                                  : opt.value === 'EDIT'
+                                    ? 'Edit'
+                                    : 'Full';
+                            const activeCls =
+                              opt.value === 'NONE'
+                                ? 'bg-[#FDE8E7] text-[#B42318] shadow-sm'
+                                : opt.value === 'VIEW'
+                                  ? 'bg-[#E0F2FE] text-[#075985] shadow-sm'
+                                  : 'bg-brand-solid text-white shadow-sm';
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() =>
+                                  setInviteForm({
+                                    ...inviteForm,
+                                    permissions: {
+                                      ...inviteForm.permissions,
+                                      [mod.key]: opt.value as AccessLevel,
+                                    },
+                                  })
+                                }
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                                  active ? activeCls : 'text-muted hover:text-ink'
+                                }`}
+                              >
+                                {shortLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              )}
-            </div>
+              </>
+            )}
           </div>
         </form>
         )}

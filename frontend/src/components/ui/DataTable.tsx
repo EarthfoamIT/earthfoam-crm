@@ -597,7 +597,7 @@ export function DataTable<T>({
                     {table.getVisibleLeafColumns().map((col, cIdx) => (
                       <td key={`sk-cell-${rIdx}-${col.id}`} className="px-2.5 py-2.5">
                         <div
-                          className={`h-3.5 animate-pulse rounded bg-border-subtle/80 ${
+                          className={`h-3.5 ef-skeleton rounded ${
                             cIdx === 0
                               ? 'w-32'
                               : (rIdx + cIdx) % 3 === 0

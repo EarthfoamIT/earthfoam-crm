@@ -53,7 +53,7 @@ export const DashboardPage: React.FC = () => {
     },
   });
 
-  const upcomingEvents: any[] = (eventsData?.events || []).slice(0, 6);
+  const upcomingEvents: any[] = (eventsData?.events || []).slice(0, 9);
   const cs = data?.companyStats || {};
   const os = data?.oppStats || {};
   const byCloseMonth: any[] = data?.byCloseMonth || [];
@@ -333,7 +333,7 @@ export const DashboardPage: React.FC = () => {
       >
         {eventsLoading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-            {Array.from({ length: 3 }).map((_, i) => (
+            {Array.from({ length: 6 }).map((_, i) => (
               <div
                 key={`sk-ev-${i}`}
                 className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2.5"

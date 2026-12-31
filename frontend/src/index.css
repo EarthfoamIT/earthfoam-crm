@@ -28,3 +28,18 @@ body {
   margin: 0;
   -webkit-font-smoothing: antialiased;
 }
+
+@keyframes ef-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.ef-skeleton {
+  background: linear-gradient(90deg, #e5e3d8 25%, #f6f5ef 50%, #e5e3d8 75%);
+  background-size: 200% 100%;
+  animation: ef-shimmer 1.4s ease-in-out infinite;
+}
