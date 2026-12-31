@@ -142,6 +142,23 @@ export class AdminController {
     return this.admin.getCloseMonthDeals(user, month, division ? Number(division) : null);
   }
 
+  @Get('dashboard/ai-brief')
+  getDashboardAiBrief(@CurrentUser() user: CrmAuthUser, @Query('division') division?: string) {
+    return this.admin.getDashboardAiBrief(user, division ? Number(division) : null);
+  }
+
+  @Post('dashboard/ai-brief')
+  generateDashboardAiBrief(
+    @CurrentUser() user: CrmAuthUser,
+    @Body() body?: { division?: number | null; refresh?: boolean },
+  ) {
+    return this.admin.generateDashboardAiBrief(
+      user,
+      body?.division ? Number(body.division) : null,
+      Boolean(body?.refresh),
+    );
+  }
+
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
   @Get('erp-bridge/status')
   getErpBridgeStatus() {

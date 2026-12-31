@@ -363,7 +363,7 @@ export const AiProspectingPage: React.FC = () => {
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-xl font-extrabold text-ink flex items-center gap-2">
+        <h1 className="text-lg font-extrabold text-ink flex items-center gap-2">
           <Sparkles className="w-5 h-5 text-brand-text" />
           AI Prospecting
         </h1>
@@ -427,7 +427,7 @@ export const AiProspectingPage: React.FC = () => {
           </div>
 
           {/* Preset ICP Chips + Exclude Existing Toggle */}
-          <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="space-y-2">
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-[11px] font-semibold text-muted">Try:</span>
               {PRESET_QUERIES.map((preset) => (

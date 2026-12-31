@@ -73,7 +73,7 @@ export const CompanyAiResearch: React.FC<{
     let cancelled = false;
     setData(null);
     setError(null);
-    setCollapsed(false);
+    setCollapsed(true);
     setShowDraft(false);
     setCopied(false);
     setFetchingCache(true);
@@ -81,7 +81,10 @@ export const CompanyAiResearch: React.FC<{
     api
       .get(`/companies/${companyId}/ai-research`)
       .then((res) => {
-        if (!cancelled) setData(res.data);
+        if (!cancelled) {
+          setData(res.data);
+          setCollapsed(Boolean(res.data?.cached && res.data?.research));
+        }
       })
       .catch(() => {
         // non-blocking cache check
@@ -130,9 +133,15 @@ export const CompanyAiResearch: React.FC<{
   return (
     <div className="rounded-xl border border-border-subtle bg-surface-subtle/50 p-3 space-y-2.5">
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-1.5 text-xs font-extrabold text-ink">
+        <div className="flex items-center gap-1.5 text-xs font-extrabold text-ink flex-wrap">
           <Sparkles className="w-3.5 h-3.5 text-brand-text shrink-0" />
           <span>AI Company Research &amp; ICP Fit</span>
+          {research && collapsed ? (
+            <StatusChip
+              label={tierLabel(research.icp_tier, research.icp_score)}
+              tone={tierTone(research.icp_tier)}
+            />
+          ) : null}
         </div>
 
         <div className="flex items-center gap-1.5">

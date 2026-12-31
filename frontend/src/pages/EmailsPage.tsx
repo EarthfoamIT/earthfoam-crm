@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -40,11 +40,18 @@ export const EmailsPage: React.FC = () => {
   const [companyId, setCompanyId] = useState<string>(() => searchParams.get('companyId') || '');
   const [repId, setRepId] = useState<string>('');
   const [search, setSearch] = useState(() => searchParams.get('q') || '');
+  const [debouncedSearch, setDebouncedSearch] = useState(() => searchParams.get('q') || '');
   const [onlyPinned, setOnlyPinned] = useState(false);
   const [onlyAttachments, setOnlyAttachments] = useState(false);
   const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
   const [mobileShowThread, setMobileShowThread] = useState(false);
   const [expandedMessages, setExpandedMessages] = useState<Record<number, boolean>>({});
+  const listSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
 
   useEffect(() => {
     const cid = searchParams.get('companyId');
@@ -64,19 +71,61 @@ export const EmailsPage: React.FC = () => {
     queryFn: async () => (await api.get('/users')).data,
   });
 
-  const { data: emails = [], isLoading } = useQuery({
-    queryKey: ['customer-emails', division, companyId, repId, search, onlyPinned, onlyAttachments],
-    queryFn: async () => {
-      const p = new URLSearchParams();
+  const {
+    data: emailPages,
+    isLoading,
+    isFetchingNextPage: fetchingMore,
+    hasNextPage: hasMoreEmails,
+    fetchNextPage: fetchMoreEmails,
+  } = useInfiniteQuery({
+    queryKey: [
+      'customer-emails',
+      division,
+      companyId,
+      repId,
+      debouncedSearch,
+      onlyPinned,
+      onlyAttachments,
+    ],
+    initialPageParam: 0,
+    queryFn: async ({ pageParam = 0 }) => {
+      const p = new URLSearchParams({
+        paginated: 'true',
+        limit: '50',
+        offset: String(pageParam),
+      });
       if (division) p.set('division', String(division));
       if (companyId) p.set('companyId', companyId);
       if (repId) p.set('repId', repId);
-      if (search.trim()) p.set('search', search.trim());
+      if (debouncedSearch) p.set('search', debouncedSearch);
       if (onlyPinned) p.set('onlyPinned', 'true');
       if (onlyAttachments) p.set('onlyAttachments', 'true');
       return (await api.get(`/companies/emails?${p.toString()}`)).data;
     },
+    getNextPageParam: (lastPage: any) => (lastPage?.hasMore ? lastPage.nextOffset : undefined),
   });
+
+  const emails = useMemo(
+    () => (emailPages?.pages || []).flatMap((p: any) => p?.items || []),
+    [emailPages],
+  );
+  const totalEmails = Number(emailPages?.pages?.[0]?.total ?? emails.length);
+
+  useEffect(() => {
+    if (!hasMoreEmails || fetchingMore) return;
+    const el = listSentinelRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          void fetchMoreEmails();
+        }
+      },
+      { rootMargin: '120px' },
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [hasMoreEmails, fetchingMore, fetchMoreEmails]);
 
   const threads = useMemo<EmailThread[]>(() => {
     const map = new Map<string, any[]>();
@@ -148,7 +197,14 @@ export const EmailsPage: React.FC = () => {
         </div>
         <div className="flex items-center gap-1.5">
           <StatusChip label={`${threads.length} thread(s)`} tone="brand" />
-          <StatusChip label={`${emails.length} message(s)`} tone="neutral" />
+          <StatusChip
+            label={
+              totalEmails > emails.length
+                ? `${emails.length} of ${totalEmails} message(s)`
+                : `${totalEmails} message(s)`
+            }
+            tone="neutral"
+          />
         </div>
       </div>
 
@@ -293,6 +349,23 @@ export const EmailsPage: React.FC = () => {
                 );
               })
             )}
+            {!isLoading && threads.length > 0 ? (
+              <div ref={listSentinelRef} className="p-2.5 flex justify-center">
+                {fetchingMore ? (
+                  <Skeleton className="h-7 w-32 rounded-full" />
+                ) : hasMoreEmails ? (
+                  <Button
+                    variant="outlined"
+                    size="sm"
+                    onClick={() => void fetchMoreEmails()}
+                  >
+                    Load 50 more ({Math.max(0, totalEmails - emails.length)} remaining)
+                  </Button>
+                ) : (
+                  <span className="text-[10px] text-muted">All {totalEmails} emails loaded</span>
+                )}
+              </div>
+            ) : null}
           </div>
         </div>
 

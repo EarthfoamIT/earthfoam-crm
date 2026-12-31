@@ -307,7 +307,7 @@ export const CampaignsPage: React.FC = () => {
             title="Copy selected recipients for Gmail/Outlook BCC"
           >
             {copiedBcc ? <Check className="w-3.5 h-3.5 text-[#067647]" /> : <Copy className="w-3.5 h-3.5" />}
-            {copiedBcc ? 'Copied BCC!' : `Copy BCC (${checkedRecipients.length})`}
+            {copiedBcc ? 'Copied BCC!' : `Copy BCC (${checkedRecipients.length} · ${bccDelimiter})`}
           </Button>
           {activeTab === 'audience' ? (
             <Button variant="primary" size="sm" onClick={() => setActiveTab('compose')}>
@@ -858,6 +858,7 @@ export const CampaignsPage: React.FC = () => {
           onApplyToEmail={(newSubj, newBodyHtml) => {
             if (newSubj) setSubject(newSubj);
             if (newBodyHtml) setBodyHtml(newBodyHtml);
+            setSendMsg('Greeting applied to Subject and Email Body.');
             setTextChatDrawerOpen(false);
           }}
         />
@@ -880,6 +881,7 @@ export const CampaignsPage: React.FC = () => {
           country={selectedCountries.join(', ')}
           onAttachFile={(file) => {
             setAttachments((prev) => [...prev, file]);
+            setSendMsg(`Attached greeting card "${file.name}" to email.`);
             setCardDrawerOpen(false);
           }}
         />

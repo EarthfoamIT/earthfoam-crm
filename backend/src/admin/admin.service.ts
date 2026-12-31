@@ -11,6 +11,8 @@ import {
 
 @Injectable()
 export class AdminService {
+  private aiBriefTableReady = false;
+
   constructor(private readonly db: DbService) {}
 
   getCountries() {
@@ -664,5 +666,416 @@ export class AdminService {
        ORDER BY o.win_probability DESC, o.amount_usd DESC, o.expected_close_date ASC`,
       params,
     );
+  }
+
+  private async ensureAiBriefTable() {
+    if (this.aiBriefTableReady) return;
+    await this.db.execute(`
+      CREATE TABLE IF NOT EXISTS crm_ai_dashboard_briefs (
+        cache_key VARCHAR(120) NOT NULL PRIMARY KEY,
+        user_id INT NOT NULL,
+        role VARCHAR(32) NOT NULL,
+        division_id INT NULL,
+        brief_date DATE NOT NULL,
+        mode VARCHAR(24) NOT NULL,
+        brief_json LONGTEXT NOT NULL,
+        metrics_json LONGTEXT NULL,
+        model VARCHAR(64) NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_user_date (user_id, brief_date)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    this.aiBriefTableReady = true;
+  }
+
+  private buildAiBriefCacheKey(user: CrmAuthUser, isAdmin: boolean, division?: number | null) {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    return {
+      todayIso,
+      mode: isAdmin ? 'EXECUTIVE' : 'REP',
+      cacheKey: `${user.id}:${isAdmin ? 'EXEC' : 'REP'}:${division || 'ALL'}:${todayIso}`,
+    };
+  }
+
+  private safeJsonParse<T>(raw: any, fallback: T): T {
+    if (raw == null) return fallback;
+    if (typeof raw !== 'string') return raw as T;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+
+  async getDashboardAiBrief(user: CrmAuthUser, division?: number | null) {
+    await this.ensureAiBriefTable();
+    const isAdmin = user.role === 'SUPER_ADMIN' || user.role === 'DIVISION_ADMIN';
+    const { mode, cacheKey } = this.buildAiBriefCacheKey(user, isAdmin, division);
+
+    const rows = await this.db.query<any[]>(
+      `SELECT mode, brief_json, metrics_json, model, created_at
+       FROM crm_ai_dashboard_briefs
+       WHERE cache_key = ?
+       LIMIT 1`,
+      [cacheKey],
+    );
+
+    const row = rows?.[0];
+    if (!row) {
+      return {
+        cached: false,
+        mode,
+        generated_at: null,
+        model: null,
+        metrics: null,
+        brief: null,
+      };
+    }
+
+    return {
+      cached: true,
+      mode: row.mode || mode,
+      generated_at: row.created_at,
+      model: row.model || null,
+      metrics: this.safeJsonParse(row.metrics_json, null),
+      brief: this.safeJsonParse(row.brief_json, null),
+    };
+  }
+
+  private async collectDashboardBriefMetrics(
+    user: CrmAuthUser,
+    isAdmin: boolean,
+    division?: number | null,
+  ) {
+    const compVis = buildCompanyVisibilityWhere(user, 'c', division);
+    const oppVis = buildOpportunityVisibilityWhere(user, 'o', 'c', division);
+
+    let repCompSql = compVis.sql;
+    let repCompParams = [...compVis.params];
+    let repOppSql = oppVis.sql;
+    let repOppParams = [...oppVis.params];
+
+    if (!isAdmin) {
+      const assignedCheck = await this.db.query<any[]>(
+        `SELECT COUNT(*) AS cnt FROM crm_companies c
+         WHERE ${compVis.sql} AND (c.sales_person_id = ? OR c.account_holder_id = ?)`,
+        [...compVis.params, user.id, user.id],
+      );
+      if (Number(assignedCheck?.[0]?.cnt || 0) > 0) {
+        repCompSql = `(${compVis.sql}) AND (c.sales_person_id = ? OR c.account_holder_id = ?)`;
+        repCompParams = [...compVis.params, user.id, user.id];
+        repOppSql = `(${oppVis.sql}) AND (o.owner_id = ? OR c.sales_person_id = ? OR c.account_holder_id = ?)`;
+        repOppParams = [...oppVis.params, user.id, user.id, user.id];
+      }
+    }
+
+    const unansweredHours = isAdmin ? 48 : 24;
+    const silentDays = isAdmin ? 45 : 30;
+    const taskOwnerClause = isAdmin
+      ? ''
+      : `AND (a.assigned_to = ${Number(user.id)} OR a.created_by = ${Number(user.id)})`;
+
+    const [
+      oppSnapRows,
+      unansweredEmails,
+      silentAccounts,
+      overdueTasks,
+      priorityDeals,
+    ] = await Promise.all([
+      this.db.query<any[]>(
+        `SELECT
+          SUM(CASE WHEN o.status = 'OPEN' THEN 1 ELSE 0 END) AS open_opps,
+          COALESCE(SUM(CASE WHEN o.status = 'OPEN' THEN o.amount_usd ELSE 0 END), 0) AS pipeline_usd,
+          COALESCE(SUM(CASE WHEN o.status = 'OPEN' AND o.win_probability >= 70 THEN o.amount_usd ELSE 0 END), 0) AS likely_usd,
+          SUM(CASE WHEN o.status = 'OPEN' AND o.win_probability >= 70 THEN 1 ELSE 0 END) AS likely_count,
+          SUM(CASE WHEN o.status = 'WON' AND o.updated_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 ELSE 0 END) AS won_30d_count,
+          COALESCE(SUM(CASE WHEN o.status = 'WON' AND o.updated_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN o.amount_usd ELSE 0 END), 0) AS won_30d_usd,
+          SUM(CASE WHEN o.status = 'LOST' AND o.updated_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 ELSE 0 END) AS lost_30d_count
+         FROM crm_opportunities o
+         LEFT JOIN crm_companies c ON c.id = o.company_id
+         WHERE ${repOppSql}`,
+        repOppParams,
+      ),
+      this.db.query<any[]>(
+        `SELECT
+          c.id AS company_id,
+          c.name AS company_name,
+          c.country,
+          c.customer_type,
+          e.subject,
+          TIMESTAMPDIFF(HOUR, e.sent_at, NOW()) AS hours_waiting,
+          sp.full_name AS sales_person_name
+         FROM (
+           SELECT e1.company_id, MAX(e1.sent_at) AS max_sent_at
+           FROM crm_emails e1
+           WHERE e1.sent_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+           GROUP BY e1.company_id
+         ) latest
+         INNER JOIN crm_emails e ON e.company_id = latest.company_id AND e.sent_at = latest.max_sent_at
+         INNER JOIN crm_companies c ON c.id = e.company_id
+         LEFT JOIN crm_users sp ON sp.id = c.sales_person_id
+         WHERE ${repCompSql}
+           AND e.direction = 'INBOUND'
+           AND e.sent_at < DATE_SUB(NOW(), INTERVAL ${unansweredHours} HOUR)
+         ORDER BY e.sent_at ASC
+         LIMIT 8`,
+        repCompParams,
+      ),
+      this.db.query<any[]>(
+        `SELECT
+          c.id AS company_id,
+          c.name AS company_name,
+          c.country,
+          c.customer_type,
+          DATEDIFF(NOW(), COALESCE(
+            NULLIF(GREATEST(
+              COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id), '1970-01-01 00:00:00'),
+              COALESCE((SELECT MAX(a.created_at) FROM crm_activities a WHERE a.company_id = c.id), '1970-01-01 00:00:00')
+            ), '1970-01-01 00:00:00'),
+            c.created_at
+          )) AS days_silent,
+          sp.full_name AS sales_person_name
+         FROM crm_companies c
+         LEFT JOIN crm_users sp ON sp.id = c.sales_person_id
+         WHERE ${repCompSql}
+           AND c.customer_type IN ('CURRENT', 'SAMPLE')
+         HAVING days_silent >= ${silentDays}
+         ORDER BY (c.customer_type = 'CURRENT') DESC, days_silent DESC
+         LIMIT 8`,
+        repCompParams,
+      ),
+      this.db.query<any[]>(
+        `SELECT
+          a.id,
+          a.subject,
+          a.due_at,
+          (a.due_at IS NOT NULL AND a.due_at < NOW()) AS is_overdue,
+          a.company_id,
+          c.name AS company_name,
+          o.title AS opportunity_title,
+          u.full_name AS assigned_to_name
+         FROM crm_activities a
+         LEFT JOIN crm_companies c ON c.id = a.company_id
+         LEFT JOIN crm_opportunities o ON o.id = a.opportunity_id
+         LEFT JOIN crm_users u ON u.id = a.assigned_to
+         WHERE a.activity_type = 'TASK'
+           AND a.completed_at IS NULL
+           AND (o.id IS NULL OR o.deleted_at IS NULL)
+           AND (a.due_at IS NULL OR a.due_at <= DATE_ADD(NOW(), INTERVAL 3 DAY))
+           ${taskOwnerClause}
+         ORDER BY (a.due_at IS NULL) ASC, a.due_at ASC
+         LIMIT 8`,
+      ),
+      this.db.query<any[]>(
+        `SELECT
+          o.id,
+          o.title,
+          o.company_id,
+          c.name AS company_name,
+          o.amount_usd,
+          o.win_probability,
+          DATE_FORMAT(o.expected_close_date, '%Y-%m-%d') AS expected_close_date,
+          s.stage_name,
+          u.full_name AS owner_name
+         FROM crm_opportunities o
+         LEFT JOIN crm_companies c ON c.id = o.company_id
+         LEFT JOIN crm_pipeline_stages s ON s.id = o.stage_id
+         LEFT JOIN crm_users u ON u.id = o.owner_id
+         WHERE ${repOppSql} AND o.status = 'OPEN'
+         ORDER BY (o.expected_close_date IS NULL) ASC, o.expected_close_date ASC, o.win_probability DESC, o.amount_usd DESC
+         LIMIT 8`,
+        repOppParams,
+      ),
+    ]);
+
+    const oppSnap = oppSnapRows?.[0] || {};
+    const overdueCount = (overdueTasks || []).filter((t) => Number(t.is_overdue) === 1).length;
+    const closingSoonCount = (priorityDeals || []).filter((d) => {
+      if (!d.expected_close_date) return false;
+      const diffDays = (new Date(d.expected_close_date).getTime() - Date.now()) / 86400000;
+      return diffDays <= 30;
+    }).length;
+
+    return {
+      scope: isAdmin ? 'EXECUTIVE' : 'REP',
+      unanswered_threshold_hours: unansweredHours,
+      silent_threshold_days: silentDays,
+      open_opps: Number(oppSnap.open_opps || 0),
+      pipeline_usd: Number(oppSnap.pipeline_usd || 0),
+      likely_usd: Number(oppSnap.likely_usd || 0),
+      likely_count: Number(oppSnap.likely_count || 0),
+      won_30d_count: Number(oppSnap.won_30d_count || 0),
+      won_30d_usd: Number(oppSnap.won_30d_usd || 0),
+      lost_30d_count: Number(oppSnap.lost_30d_count || 0),
+      unanswered_count: (unansweredEmails || []).length,
+      silent_accounts_count: (silentAccounts || []).length,
+      overdue_tasks_count: overdueCount,
+      due_soon_tasks_count: (overdueTasks || []).length,
+      closing_soon_count: closingSoonCount,
+      unanswered_emails: unansweredEmails || [],
+      silent_accounts: silentAccounts || [],
+      tasks: overdueTasks || [],
+      priority_deals: priorityDeals || [],
+    };
+  }
+
+  async generateDashboardAiBrief(
+    user: CrmAuthUser,
+    division?: number | null,
+    refresh = false,
+  ) {
+    await this.ensureAiBriefTable();
+    const isAdmin = user.role === 'SUPER_ADMIN' || user.role === 'DIVISION_ADMIN';
+
+    if (!refresh) {
+      const existing = await this.getDashboardAiBrief(user, division);
+      if (existing.cached && existing.brief) {
+        return existing;
+      }
+    }
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      throw new BadRequestException('Gemini API key is not configured on the server.');
+    }
+
+    const metrics = await this.collectDashboardBriefMetrics(user, isAdmin, division);
+    const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+
+    const roleInstruction = isAdmin
+      ? `You are an executive sales analyst for Earthfoam (a Sri Lankan natural latex mattress & foam manufacturer). Produce a crisp Executive Brief for management summarizing pipeline health, likely wins, unanswered customer inquiries (>${metrics.unanswered_threshold_hours}h), silent key accounts (${metrics.silent_threshold_days}+ days), and overdue follow-ups.`
+      : `You are a daily sales coach for ${user.full_name || 'the sales rep'} at Earthfoam (a Sri Lankan natural latex manufacturer). Produce a crisp, motivating Daily Action Plan prioritized by urgency: unanswered customer emails, overdue/due-today tasks, closing-soon deals, and silent assigned accounts.`;
+
+    const prompt = `${roleInstruction}
+
+Strict rules:
+- Use ONLY the company names, deal titles, IDs, and numbers present in the JSON below. Never invent data.
+- Keep every bullet short, specific, and scannable for a busy reader.
+- Return valid JSON matching this exact schema:
+{
+  "headline": "1 crisp sentence summarizing today's top takeaway",
+  "highlights": ["3-4 short factual bullets with numbers and company names"],
+  "priority_actions": [
+    {
+      "title": "Short action title (max 8 words)",
+      "detail": "1 concise sentence explaining why and what to do",
+      "urgency": "HIGH",
+      "company_id": 123,
+      "action_type": "EMAIL"
+    }
+  ],
+  "risks_or_alerts": ["2-3 short risk bullets, or empty array if none"]
+}
+
+Rules for priority_actions:
+- Return 3 to 5 items sorted highest urgency first.
+- urgency must be one of: "HIGH", "MEDIUM", "LOW".
+- action_type must be one of: "EMAIL", "COMPANY", "TASK", "OPPORTUNITY".
+- Set company_id to the exact numeric company_id from the data when applicable, or null if not tied to a company.
+
+CRM Data Snapshot:
+${JSON.stringify(metrics)}`;
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model,
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.25,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new BadRequestException(
+        `Gemini API request failed (${res.status}): ${errText.slice(0, 200)}`,
+      );
+    }
+
+    const json = (await res.json()) as any;
+    const rawText: string =
+      json?.candidates?.[0]?.content?.parts
+        ?.map((p: any) => p?.text || '')
+        .join('')
+        .trim() || '';
+
+    const cleaned = rawText
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+
+    const parsed = this.safeJsonParse<any>(cleaned, null);
+    if (!parsed || typeof parsed !== 'object') {
+      throw new BadRequestException('AI returned an unexpected format. Please try refreshing.');
+    }
+
+    const brief = {
+      headline: String(parsed.headline || 'Pipeline & account summary ready.').trim(),
+      highlights: Array.isArray(parsed.highlights)
+        ? parsed.highlights.map((x: any) => String(x)).filter(Boolean).slice(0, 5)
+        : [],
+      priority_actions: Array.isArray(parsed.priority_actions)
+        ? parsed.priority_actions.slice(0, 5).map((a: any) => ({
+            title: String(a?.title || 'Follow up').trim(),
+            detail: String(a?.detail || '').trim(),
+            urgency: ['HIGH', 'MEDIUM', 'LOW'].includes(String(a?.urgency || '').toUpperCase())
+              ? String(a.urgency).toUpperCase()
+              : 'MEDIUM',
+            company_id: a?.company_id ? Number(a.company_id) : null,
+            action_type: ['EMAIL', 'COMPANY', 'TASK', 'OPPORTUNITY'].includes(
+              String(a?.action_type || '').toUpperCase(),
+            )
+              ? String(a.action_type).toUpperCase()
+              : 'COMPANY',
+          }))
+        : [],
+      risks_or_alerts: Array.isArray(parsed.risks_or_alerts)
+        ? parsed.risks_or_alerts.map((x: any) => String(x)).filter(Boolean).slice(0, 4)
+        : [],
+    };
+
+    const { todayIso, mode, cacheKey } = this.buildAiBriefCacheKey(user, isAdmin, division);
+
+    await this.db.execute(
+      `INSERT INTO crm_ai_dashboard_briefs
+        (cache_key, user_id, role, division_id, brief_date, mode, brief_json, metrics_json, model)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+        role = VALUES(role),
+        division_id = VALUES(division_id),
+        mode = VALUES(mode),
+        brief_json = VALUES(brief_json),
+        metrics_json = VALUES(metrics_json),
+        model = VALUES(model),
+        created_at = CURRENT_TIMESTAMP`,
+      [
+        cacheKey,
+        user.id,
+        user.role,
+        division || null,
+        todayIso,
+        mode,
+        JSON.stringify(brief),
+        JSON.stringify(metrics),
+        model,
+      ],
+    );
+
+    return {
+      cached: false,
+      mode,
+      generated_at: new Date().toISOString(),
+      model,
+      metrics,
+      brief,
+    };
   }
 }

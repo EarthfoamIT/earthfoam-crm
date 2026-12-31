@@ -248,6 +248,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   onAttachFile,
 }) => {
   const [studioTab, setStudioTab] = useState<'studio' | 'gallery'>('studio');
+  const [occasion, setOccasion] = useState(eventTitle || '');
   const [style, setStyle] = useState<CardStyle>('cultural');
   const [aspectRatio, setAspectRatio] = useState<CardAspect>('1:1');
   const [languageMode, setLanguageMode] = useState<LanguageMode>('english');
@@ -313,6 +314,12 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   }, []);
 
   useEffect(() => {
+    if (eventTitle && !occasion) {
+      setOccasion(eventTitle);
+    }
+  }, [eventTitle]);
+
+  useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, generating, pitching]);
 
@@ -365,7 +372,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
     .find((m) => m.role === 'assistant' && m.rawBgDataUrl);
 
   const handlePitchConcepts = async () => {
-    const titleToUse = String(eventTitle || '').trim() || 'Holiday Greetings';
+    const titleToUse = String(occasion || eventTitle || '').trim() || 'Holiday Greetings';
     setMessages((prev) => [
       ...prev,
       {
@@ -410,7 +417,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
     isRefinement?: boolean;
     selectedConcept?: PitchedConcept;
   }) => {
-    const titleToUse = String(eventTitle || '').trim() || 'Holiday Greetings';
+    const titleToUse = String(occasion || eventTitle || '').trim() || 'Holiday Greetings';
     const instr = String(opts?.instruction || '').trim();
     const refUpload = refUploadDataUrl;
     const isRefine = Boolean(
@@ -515,7 +522,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   const handleDownloadPng = (framedDataUrl: string, nameHint?: string) => {
     const a = document.createElement('a');
     a.href = framedDataUrl;
-    a.download = `Earthfoam_Greeting_${(nameHint || eventTitle || 'Card').replace(/[^a-z0-9]+/gi, '_')}.png`;
+    a.download = `Earthfoam_Greeting_${(nameHint || occasion || eventTitle || 'Card').replace(/[^a-z0-9]+/gi, '_')}.png`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -535,7 +542,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   const handleAttachToEmail = async (id: string, framedDataUrl: string, nameHint?: string) => {
     if (!onAttachFile) return;
     const blob = await dataUrlToBlob(framedDataUrl);
-    const safeName = (nameHint || eventTitle || 'Greeting').replace(/[^a-z0-9]+/gi, '_');
+    const safeName = (nameHint || occasion || eventTitle || 'Greeting').replace(/[^a-z0-9]+/gi, '_');
     const file = new File([blob], `Earthfoam_${safeName}.png`, { type: 'image/png' });
     onAttachFile(file);
     setAttachedId(id);
@@ -702,6 +709,13 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
         <>
           {/* Top Studio Controls */}
           <div className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle space-y-2 shrink-0">
+            <input
+              value={occasion}
+              onChange={(e) => setOccasion(e.target.value)}
+              placeholder="Holiday or occasion (e.g. New Year 2027, Chinese New Year, Eid)"
+              aria-label="Holiday or occasion"
+              className="w-full h-8 rounded-lg border border-border px-2.5 text-xs font-semibold bg-white focus:outline-none focus:border-brand"
+            />
             <div className="flex items-center justify-between gap-1.5 flex-wrap">
               <div className="inline-flex rounded-lg border border-border bg-white p-0.5 text-[11px]">
                 {[
@@ -792,7 +806,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
                 <Button
                   variant="outlined"
                   size="sm"
-                  disabled={generating || pitching || !String(eventTitle || '').trim()}
+                  disabled={generating || pitching || !String(occasion || '').trim()}
                   onClick={() => void handlePitchConcepts()}
                   title="Preview 3 creative concepts before spending an image credit"
                 >
@@ -805,7 +819,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
                   disabled={
                     generating ||
                     pitching ||
-                    (!String(eventTitle || '').trim() && !refUploadDataUrl) ||
+                    (!String(occasion || '').trim() && !refUploadDataUrl) ||
                     (Boolean(latestAssistantImg) && quotaExhausted)
                   }
                   onClick={() =>

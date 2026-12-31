@@ -328,74 +328,82 @@ export class CompaniesService {
     const company = rows?.[0];
     if (!company) throw new NotFoundException('Company not found or access denied.');
 
-    const [contacts, opportunities, activities, access, emails] = await Promise.all([
-      this.db.query(
-        `SELECT * FROM crm_contacts WHERE company_id = ? AND deleted_at IS NULL ORDER BY id ASC`,
-        [id],
-      ),
-      this.db.query(
-        `SELECT o.*, s.stage_name, u.full_name AS owner_name
-         FROM crm_opportunities o
-         LEFT JOIN crm_pipeline_stages s ON s.id = o.stage_id
-         LEFT JOIN crm_users u ON u.id = o.owner_id
-         WHERE o.company_id = ? AND o.deleted_at IS NULL
-         ORDER BY o.created_at DESC`,
-        [id],
-      ),
-      this.db.query(
-        `SELECT a.*, u.full_name AS created_by_name
-         FROM crm_activities a
-         LEFT JOIN crm_users u ON u.id = a.created_by
-         WHERE a.company_id = ?
-         ORDER BY a.created_at DESC
-         LIMIT 50`,
-        [id],
-      ),
-      this.db.query(
-        `SELECT ca.*, t.name AS team_name, u.full_name AS user_name
-         FROM crm_company_access ca
-         LEFT JOIN crm_teams t ON t.id = ca.team_id
-         LEFT JOIN crm_users u ON u.id = ca.user_id
-         WHERE ca.company_id = ?`,
-        [id],
-      ),
-      this.db.query<any[]>(
-        `SELECT
-           e.*,
-           u.id AS rep_user_id,
-           u.full_name AS rep_name,
-           ct.full_name AS contact_name,
-           ct.title AS contact_title
-         FROM crm_emails e
-         LEFT JOIN crm_mail_accounts ma ON ma.id = e.mail_account_id
-         LEFT JOIN crm_users u ON u.id = ma.user_id
-         LEFT JOIN crm_contacts ct ON ct.id = e.contact_id
-         WHERE e.company_id = ?
-         ORDER BY e.sent_at DESC`,
-        [id],
-      ),
-    ]);
+    const [contacts, opportunities, activities, access, emailCountRows, pinnedEmails, emailReps] =
+      await Promise.all([
+        this.db.query(
+          `SELECT * FROM crm_contacts WHERE company_id = ? AND deleted_at IS NULL ORDER BY id ASC`,
+          [id],
+        ),
+        this.db.query(
+          `SELECT o.*, s.stage_name, u.full_name AS owner_name
+           FROM crm_opportunities o
+           LEFT JOIN crm_pipeline_stages s ON s.id = o.stage_id
+           LEFT JOIN crm_users u ON u.id = o.owner_id
+           WHERE o.company_id = ? AND o.deleted_at IS NULL
+           ORDER BY o.created_at DESC`,
+          [id],
+        ),
+        this.db.query(
+          `SELECT a.*, u.full_name AS created_by_name
+           FROM crm_activities a
+           LEFT JOIN crm_users u ON u.id = a.created_by
+           WHERE a.company_id = ?
+           ORDER BY a.created_at DESC
+           LIMIT 50`,
+          [id],
+        ),
+        this.db.query(
+          `SELECT ca.*, t.name AS team_name, u.full_name AS user_name
+           FROM crm_company_access ca
+           LEFT JOIN crm_teams t ON t.id = ca.team_id
+           LEFT JOIN crm_users u ON u.id = ca.user_id
+           WHERE ca.company_id = ?`,
+          [id],
+        ),
+        this.db.query<any[]>(
+          `SELECT COUNT(*) AS cnt FROM crm_emails WHERE company_id = ?`,
+          [id],
+        ),
+        this.db.query<any[]>(
+          `SELECT e.id, e.subject, e.snippet, e.sent_at, e.is_pinned,
+                  COALESCE(u.full_name, 'Synced Mail') AS rep_name
+           FROM crm_emails e
+           LEFT JOIN crm_mail_accounts ma ON ma.id = e.mail_account_id
+           LEFT JOIN crm_users u ON u.id = ma.user_id
+           WHERE e.company_id = ? AND e.is_pinned = 1
+           ORDER BY e.sent_at DESC
+           LIMIT 50`,
+          [id],
+        ),
+        this.db.query<any[]>(
+          `SELECT u.id AS rep_user_id,
+                  COALESCE(u.full_name, 'Synced Mail') AS rep_name,
+                  COUNT(*) AS cnt
+           FROM crm_emails e
+           LEFT JOIN crm_mail_accounts ma ON ma.id = e.mail_account_id
+           LEFT JOIN crm_users u ON u.id = ma.user_id
+           WHERE e.company_id = ?
+           GROUP BY u.id, COALESCE(u.full_name, 'Synced Mail')
+           ORDER BY cnt DESC`,
+          [id],
+        ),
+      ]);
 
-    let attachmentsByEmail = new Map<number, any[]>();
-    if (emails.length > 0) {
-      const emailIds = emails.map((e) => Number(e.id));
-      const atts = await this.db.query<any[]>(
-        `SELECT * FROM crm_email_attachments WHERE email_id IN (${emailIds.map(() => '?').join(',')})`,
-        emailIds,
-      );
-      for (const att of atts) {
-        const eid = Number(att.email_id);
-        if (!attachmentsByEmail.has(eid)) attachmentsByEmail.set(eid, []);
-        attachmentsByEmail.get(eid)!.push(att);
-      }
-    }
-
-    const enrichedEmails = emails.map((e) => ({
-      ...e,
-      attachments: attachmentsByEmail.get(Number(e.id)) || [],
-    }));
-
-    return { company, contacts, opportunities, activities, access, emails: enrichedEmails };
+    return {
+      company,
+      contacts,
+      opportunities,
+      activities,
+      access,
+      email_count: Number(emailCountRows?.[0]?.cnt || 0),
+      pinned_emails: pinnedEmails || [],
+      email_reps: (emailReps || []).map((r) => ({
+        rep_user_id: r.rep_user_id ? Number(r.rep_user_id) : null,
+        rep_name: String(r.rep_name || 'Synced Mail'),
+        count: Number(r.cnt || 0),
+      })),
+      emails: [],
+    };
   }
 
   async listEmails(user: CrmAuthUser, query: Record<string, string>) {
@@ -411,6 +419,13 @@ export class CompaniesService {
     if (query.repId) {
       clauses.push('ma.user_id = ?');
       params.push(Number(query.repId));
+    } else if (query.repName) {
+      if (query.repName === 'Synced Mail') {
+        clauses.push('u.full_name IS NULL');
+      } else {
+        clauses.push('u.full_name = ?');
+        params.push(query.repName);
+      }
     }
     if (query.onlyPinned === 'true') {
       clauses.push('e.is_pinned = 1');
@@ -426,25 +441,47 @@ export class CompaniesService {
       params.push(q, q, q, q, q);
     }
 
-    const emails = await this.db.query<any[]>(
-      `SELECT
-         e.*,
-         c.name AS company_name,
-         c.country AS company_country,
-         u.id AS rep_user_id,
-         u.full_name AS rep_name,
-         ct.full_name AS contact_name,
-         ct.title AS contact_title
-       FROM crm_emails e
-       INNER JOIN crm_companies c ON c.id = e.company_id
-       LEFT JOIN crm_mail_accounts ma ON ma.id = e.mail_account_id
-       LEFT JOIN crm_users u ON u.id = ma.user_id
-       LEFT JOIN crm_contacts ct ON ct.id = e.contact_id
-       WHERE ${clauses.join(' AND ')}
-       ORDER BY e.sent_at DESC
-       LIMIT 500`,
-      params,
+    const isPaginated = query.paginated === 'true';
+    const limit = Math.max(
+      1,
+      Math.min(200, Math.floor(Number(query.limit) || (isPaginated ? 50 : 500))),
     );
+    const offset = Math.max(0, Math.floor(Number(query.offset) || 0));
+
+    const whereSql = clauses.join(' AND ');
+
+    const [emails, countRows] = await Promise.all([
+      this.db.query<any[]>(
+        `SELECT
+           e.*,
+           c.name AS company_name,
+           c.country AS company_country,
+           u.id AS rep_user_id,
+           u.full_name AS rep_name,
+           ct.full_name AS contact_name,
+           ct.title AS contact_title
+         FROM crm_emails e
+         INNER JOIN crm_companies c ON c.id = e.company_id
+         LEFT JOIN crm_mail_accounts ma ON ma.id = e.mail_account_id
+         LEFT JOIN crm_users u ON u.id = ma.user_id
+         LEFT JOIN crm_contacts ct ON ct.id = e.contact_id
+         WHERE ${whereSql}
+         ORDER BY e.sent_at DESC
+         LIMIT ${limit} OFFSET ${offset}`,
+        params,
+      ),
+      isPaginated
+        ? this.db.query<any[]>(
+            `SELECT COUNT(*) AS total
+             FROM crm_emails e
+             INNER JOIN crm_companies c ON c.id = e.company_id
+             LEFT JOIN crm_mail_accounts ma ON ma.id = e.mail_account_id
+             LEFT JOIN crm_users u ON u.id = ma.user_id
+             WHERE ${whereSql}`,
+            params,
+          )
+        : Promise.resolve(null),
+    ]);
 
     const attachmentsByEmail = new Map<number, any[]>();
     if (emails.length > 0) {
@@ -460,10 +497,24 @@ export class CompaniesService {
       }
     }
 
-    return emails.map((e) => ({
+    const enriched = emails.map((e) => ({
       ...e,
       attachments: attachmentsByEmail.get(Number(e.id)) || [],
     }));
+
+    if (isPaginated) {
+      const total = Number(countRows?.[0]?.total || 0);
+      return {
+        items: enriched,
+        total,
+        limit,
+        offset,
+        hasMore: offset + enriched.length < total,
+        nextOffset: offset + enriched.length,
+      };
+    }
+
+    return enriched;
   }
 
   async create(user: CrmAuthUser, body: any) {

@@ -21,22 +21,40 @@ import { canAccess, type CrmModuleKey } from '@/lib/permissions';
 import { StatusChip } from '@/components/ui';
 import { CommandPalette } from '@/components/CommandPalette';
 
-const NAV_ITEMS: Array<{
-  to: string;
-  label: string;
-  icon: any;
-  module?: CrmModuleKey;
+const NAV_GROUPS: Array<{
+  title: string;
+  items: Array<{
+    to: string;
+    label: string;
+    icon: any;
+    module?: CrmModuleKey;
+  }>;
 }> = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/companies', label: 'Companies', icon: Building2, module: 'companies' },
-  { to: '/prospecting', label: 'AI Prospecting', icon: Sparkles, module: 'companies' },
-  { to: '/people', label: 'People', icon: Users, module: 'people' },
-  { to: '/opportunities', label: 'Opportunities', icon: Kanban, module: 'opportunities' },
-  { to: '/emails', label: 'Customer Emails', icon: Inbox, module: 'companies' },
-  { to: '/tasks', label: 'Follow-Ups', icon: CheckSquare },
-  { to: '/events', label: 'Events & Holidays', icon: CalendarDays },
-  { to: '/campaigns', label: 'Email Lists & Campaigns', icon: Mail, module: 'campaigns' },
-  { to: '/settings', label: 'Settings', icon: Settings },
+  {
+    title: 'CRM',
+    items: [
+      { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+      { to: '/companies', label: 'Companies', icon: Building2, module: 'companies' },
+      { to: '/people', label: 'People', icon: Users, module: 'people' },
+      { to: '/opportunities', label: 'Opportunities', icon: Kanban, module: 'opportunities' },
+    ],
+  },
+  {
+    title: 'Outreach & AI',
+    items: [
+      { to: '/prospecting', label: 'AI Prospecting', icon: Sparkles, module: 'companies' },
+      { to: '/emails', label: 'Customer Emails', icon: Inbox, module: 'companies' },
+      { to: '/campaigns', label: 'Email Lists & Campaigns', icon: Mail, module: 'campaigns' },
+      { to: '/events', label: 'Events & Holidays', icon: CalendarDays },
+    ],
+  },
+  {
+    title: 'Workspace',
+    items: [
+      { to: '/tasks', label: 'Follow-Ups', icon: CheckSquare },
+      { to: '/settings', label: 'Settings', icon: Settings },
+    ],
+  },
 ];
 
 export const Layout: React.FC = () => {
@@ -74,26 +92,39 @@ export const Layout: React.FC = () => {
         </div>
       </div>
 
-      <nav className="flex-1 p-2 space-y-0.5 overflow-y-auto">
-        {NAV_ITEMS.filter((item) => !item.module || canAccess(user, item.module, 'VIEW')).map((item) => {
-          const Icon = item.icon;
+      <nav className="flex-1 p-2 space-y-2 overflow-y-auto">
+        {NAV_GROUPS.map((group) => {
+          const visibleItems = group.items.filter(
+            (item) => !item.module || canAccess(user, item.module, 'VIEW'),
+          );
+          if (visibleItems.length === 0) return null;
           return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.to === '/'}
-              onClick={() => setMobileNav(false)}
-              className={({ isActive }) =>
-                `flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-semibold transition-colors ${
-                  isActive
-                    ? 'bg-brand-bg text-brand-text'
-                    : 'text-body hover:bg-surface-muted'
-                }`
-              }
-            >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span className="truncate">{item.label}</span>
-            </NavLink>
+            <div key={group.title} className="space-y-0.5">
+              <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-muted">
+                {group.title}
+              </div>
+              {visibleItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.to === '/'}
+                    onClick={() => setMobileNav(false)}
+                    className={({ isActive }) =>
+                      `flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-semibold transition-colors ${
+                        isActive
+                          ? 'bg-brand-bg text-brand-text'
+                          : 'text-body hover:bg-surface-muted'
+                      }`
+                    }
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </NavLink>
+                );
+              })}
+            </div>
           );
         })}
       </nav>

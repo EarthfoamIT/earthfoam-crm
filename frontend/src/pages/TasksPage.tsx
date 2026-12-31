@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowUpRight, Calendar, CheckSquare, Clock, Plus, Square } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
-import { Button, Card, Modal, SearchSelect, StatusChip } from '@/components/ui';
+import { Button, Card, Modal, SearchSelect, Skeleton, StatusChip } from '@/components/ui';
 import { formatDate } from '@/lib/date';
 
 export const TasksPage: React.FC = () => {
@@ -22,7 +22,7 @@ export const TasksPage: React.FC = () => {
     due_at: '',
   });
 
-  const { data: tasks = [] } = useQuery({
+  const { data: tasks = [], isLoading } = useQuery({
     queryKey: ['crm-tasks'],
     queryFn: async () => (await api.get('/tasks')).data,
   });
@@ -120,7 +120,17 @@ export const TasksPage: React.FC = () => {
 
       <Card>
         <div className="divide-y divide-border-subtle text-xs">
-          {filtered.length === 0 ? (
+          {isLoading ? (
+            Array.from({ length: 4 }).map((_, i) => (
+              <div key={`sk-task-${i}`} className="py-2.5 flex items-center justify-between gap-3">
+                <div className="space-y-1.5 flex-1">
+                  <Skeleton className="h-3.5 w-64" />
+                  <Skeleton className="h-2.5 w-44" />
+                </div>
+                <Skeleton className="h-5 w-16 rounded-full" />
+              </div>
+            ))
+          ) : filtered.length === 0 ? (
             <div className="py-8 text-center text-muted">
               No follow-ups in this view. Schedule follow-ups directly inside any Opportunity!
             </div>

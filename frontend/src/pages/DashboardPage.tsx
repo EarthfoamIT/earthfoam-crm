@@ -5,8 +5,10 @@ import { Globe, Building2, TrendingUp, DollarSign, CalendarCheck, CalendarDays, 
 import api from '@/lib/api';
 import { formatDate } from '@/lib/date';
 import { useAuth } from '@/context/AuthContext';
+import { canAccess } from '@/lib/permissions';
 import { Button, Card, Modal, Skeleton, StatusChip } from '@/components/ui';
 import { WorldMapCard } from '@/components/WorldMapCard';
+import { DashboardAiBrief } from '@/components/DashboardAiBrief';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -19,7 +21,8 @@ function formatCloseMonth(monthKey: string): string {
 }
 
 export const DashboardPage: React.FC = () => {
-  const { division } = useAuth();
+  const { division, user } = useAuth();
+  const canViewCampaigns = canAccess(user, 'campaigns', 'VIEW');
   const navigate = useNavigate();
   const [breakdownView, setBreakdownView] = useState<'region' | 'country'>('region');
   const [selectedMonth, setSelectedMonth] = useState<any | null>(null);
@@ -174,6 +177,9 @@ export const DashboardPage: React.FC = () => {
           </div>
         </Card>
       </div>
+
+      {/* Role-Aware AI Brief (Admins: Executive Brief | Reps: Daily Action Plan) */}
+      <DashboardAiBrief division={division} />
 
       {/* Interactive Global Map */}
       <WorldMapCard
@@ -410,21 +416,24 @@ export const DashboardPage: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const p = new URLSearchParams();
-                      const nonGlobal = cList.filter((c) => c && c !== 'GLOBAL');
-                      if (nonGlobal.length > 0) p.set('country', nonGlobal.join(','));
-                      if (ev.suggested_subject) p.set('subject', ev.suggested_subject);
-                      navigate(`/campaigns?${p.toString()}`);
-                    }}
-                    className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-brand-soft text-brand-text text-[11px] font-semibold hover:opacity-90"
-                    title="Prepare Greeting Email"
-                  >
-                    <Mail className="w-3 h-3" />
-                    Wish
-                  </button>
+                  {canViewCampaigns ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const p = new URLSearchParams();
+                        const nonGlobal = cList.filter((c) => c && c !== 'GLOBAL');
+                        if (nonGlobal.length > 0) p.set('country', nonGlobal.join(','));
+                        if (ev.title) p.set('event', ev.title);
+                        if (ev.suggested_subject) p.set('subject', ev.suggested_subject);
+                        navigate(`/campaigns?${p.toString()}`);
+                      }}
+                      className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-brand-soft text-brand-text text-[11px] font-semibold hover:opacity-90"
+                      title="Prepare Greeting Email"
+                    >
+                      <Mail className="w-3 h-3" />
+                      Wish
+                    </button>
+                  ) : null}
                 </div>
               );
             })}

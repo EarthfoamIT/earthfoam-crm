@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ColumnDef, ColumnFiltersState } from '@tanstack/react-table';
 import {
@@ -98,7 +98,14 @@ export const CompaniesPage: React.FC = () => {
   // Email tab filters
   const [repFilter, setRepFilter] = useState<string>('ALL');
   const [emailSearch, setEmailSearch] = useState('');
+  const [debouncedEmailSearch, setDebouncedEmailSearch] = useState('');
   const [onlyAttachments, setOnlyAttachments] = useState(false);
+  const emailSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedEmailSearch(emailSearch.trim()), 300);
+    return () => clearTimeout(t);
+  }, [emailSearch]);
   const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [expandedMessages, setExpandedMessages] = useState<Record<number, boolean>>({});
 
@@ -185,6 +192,53 @@ export const CompaniesPage: React.FC = () => {
     queryFn: async () => (await api.get(`/companies/${selectedId}`)).data,
   });
 
+  const {
+    data: emailPages,
+    isLoading: emailsLoading,
+    isFetchingNextPage: fetchingMoreEmails,
+    hasNextPage: hasMoreEmails,
+    fetchNextPage: fetchMoreEmails,
+  } = useInfiniteQuery({
+    queryKey: [
+      'company-emails',
+      selectedId,
+      repFilter,
+      debouncedEmailSearch,
+      onlyAttachments,
+    ],
+    enabled: Boolean(selectedId && drawerTab === 'emails'),
+    initialPageParam: 0,
+    queryFn: async ({ pageParam = 0 }) => {
+      const p = new URLSearchParams({
+        paginated: 'true',
+        companyId: String(selectedId),
+        limit: '20',
+        offset: String(pageParam),
+      });
+      if (repFilter !== 'ALL') p.set('repName', repFilter);
+      if (debouncedEmailSearch) p.set('search', debouncedEmailSearch);
+      if (onlyAttachments) p.set('onlyAttachments', 'true');
+      return (await api.get(`/companies/emails?${p.toString()}`)).data;
+    },
+    getNextPageParam: (lastPage: any) => (lastPage?.hasMore ? lastPage.nextOffset : undefined),
+  });
+
+  useEffect(() => {
+    if (drawerTab !== 'emails' || !hasMoreEmails || fetchingMoreEmails) return;
+    const el = emailSentinelRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          void fetchMoreEmails();
+        }
+      },
+      { rootMargin: '120px' },
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [drawerTab, hasMoreEmails, fetchingMoreEmails, fetchMoreEmails]);
+
   const { data: erpSamples } = useQuery({
     queryKey: ['company-erp-samples', selectedId],
     enabled: Boolean(selectedId && drawerTab === 'erp'),
@@ -264,31 +318,25 @@ export const CompaniesPage: React.FC = () => {
     [],
   );
 
-  // Group emails by thread_key with rep filter & search
+  const loadedEmails = useMemo(
+    () => (emailPages?.pages || []).flatMap((p: any) => p?.items || []),
+    [emailPages],
+  );
+  const totalMatchingEmails = Number(
+    emailPages?.pages?.[0]?.total ?? detail?.email_count ?? loadedEmails.length,
+  );
+
+  // Group loaded paginated emails by thread_key
   const { repTabs, pinnedEmails, threads } = useMemo(() => {
-    const all = detail?.emails || [];
-    const repMap = new Map<string, number>();
-    for (const e of all) {
-      const label = e.rep_name || e.from_email || 'Unknown';
-      repMap.set(label, (repMap.get(label) || 0) + 1);
-    }
+    const repsFromMeta: Array<[string, number]> = (detail?.email_reps || []).map((r: any) => [
+      String(r.rep_name || 'Synced Mail'),
+      Number(r.count || 0),
+    ]);
 
-    const q = emailSearch.trim().toLowerCase();
-    const filtered = all.filter((e: any) => {
-      const label = e.rep_name || e.from_email || 'Unknown';
-      if (repFilter !== 'ALL' && label !== repFilter) return false;
-      if (onlyAttachments && !e.has_attachments) return false;
-      if (q) {
-        const hay = `${e.subject || ''} ${e.body_text || ''} ${e.from_email || ''} ${e.to_emails || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-
-    const pinned = filtered.filter((e: any) => e.is_pinned);
+    const pinned = detail?.pinned_emails || [];
 
     const byThread = new Map<string, any[]>();
-    for (const e of filtered) {
+    for (const e of loadedEmails) {
       const key = e.thread_key || `single-${e.id}`;
       if (!byThread.has(key)) byThread.set(key, []);
       byThread.get(key)!.push(e);
@@ -316,11 +364,11 @@ export const CompaniesPage: React.FC = () => {
     );
 
     return {
-      repTabs: Array.from(repMap.entries()),
+      repTabs: repsFromMeta,
       pinnedEmails: pinned,
       threads: threadList,
     };
-  }, [detail?.emails, repFilter, emailSearch, onlyAttachments]);
+  }, [loadedEmails, detail?.email_reps, detail?.pinned_emails]);
 
   const columns = useMemo<ColumnDef<any, any>[]>(
     () => [
@@ -807,7 +855,7 @@ export const CompaniesPage: React.FC = () => {
             <div className="flex items-center gap-1 border-b border-border-subtle pb-2 overflow-x-auto">
               {[
                 { id: 'overview', label: `Overview & Contacts (${detail.contacts?.length || 0})` },
-                { id: 'emails', label: `Emails (${detail.emails?.length || 0})` },
+                { id: 'emails', label: `Emails (${detail.email_count ?? 0})` },
                 { id: 'opportunities', label: `Opportunities (${detail.opportunities?.length || 0})` },
                 { id: 'erp', label: 'ERP & Samples' },
                 { id: 'activity', label: `Activity (${detail.activities?.length || 0})` },
@@ -1102,7 +1150,7 @@ export const CompaniesPage: React.FC = () => {
                         : 'bg-surface-muted text-body hover:bg-border-subtle'
                     }`}
                   >
-                    All Reps ({detail.emails?.length || 0})
+                    All Reps ({detail.email_count ?? 0})
                   </button>
                   <button
                     type="button"
@@ -1149,7 +1197,7 @@ export const CompaniesPage: React.FC = () => {
                 <EmailAiSummary
                   companyId={detail.company.id}
                   companyName={detail.company.name}
-                  totalEmails={detail.emails?.length || 0}
+                  totalEmails={detail.email_count ?? 0}
                   compact
                 />
 
@@ -1175,12 +1223,28 @@ export const CompaniesPage: React.FC = () => {
                 ) : null}
 
                 {/* Grouped Conversation Threads */}
-                {threads.length === 0 ? (
+                {emailsLoading ? (
+                  <div className="space-y-2.5">
+                    {Array.from({ length: 4 }).map((_, i) => (
+                      <div key={`sk-em-${i}`} className="p-3 rounded-xl border border-border-subtle space-y-2">
+                        <Skeleton className="h-3.5 w-48" />
+                        <Skeleton className="h-3 w-full" />
+                        <Skeleton className="h-3 w-3/4" />
+                      </div>
+                    ))}
+                  </div>
+                ) : threads.length === 0 ? (
                   <div className="py-8 text-center text-xs text-muted">
                     No synced emails match these filters.
                   </div>
                 ) : (
                   <div className="space-y-2.5">
+                    <div className="flex items-center justify-between text-[11px] text-muted px-0.5">
+                      <span>
+                        Showing <strong className="text-ink">{loadedEmails.length}</strong> of{' '}
+                        <strong className="text-ink">{totalMatchingEmails}</strong> emails (newest first)
+                      </span>
+                    </div>
                     {threads.map((thr) => {
                       const isOpen = expandedThreads[thr.key] ?? true;
                       return (
@@ -1232,6 +1296,9 @@ export const CompaniesPage: React.FC = () => {
                                       qc.invalidateQueries({
                                         queryKey: ['company-detail', selectedId],
                                       });
+                                      qc.invalidateQueries({
+                                        queryKey: ['company-emails', selectedId],
+                                      });
                                     }}
                                   />
                                 );
@@ -1241,6 +1308,24 @@ export const CompaniesPage: React.FC = () => {
                         </div>
                       );
                     })}
+
+                    <div ref={emailSentinelRef} className="py-2 flex justify-center">
+                      {fetchingMoreEmails ? (
+                        <div className="w-full space-y-2">
+                          <Skeleton className="h-14 w-full rounded-xl" />
+                        </div>
+                      ) : hasMoreEmails ? (
+                        <Button
+                          variant="outlined"
+                          size="sm"
+                          onClick={() => void fetchMoreEmails()}
+                        >
+                          Load 20 more ({Math.max(0, totalMatchingEmails - loadedEmails.length)} remaining)
+                        </Button>
+                      ) : loadedEmails.length > 20 ? (
+                        <span className="text-[11px] text-muted">All {totalMatchingEmails} emails loaded</span>
+                      ) : null}
+                    </div>
                   </div>
                 )}
               </div>
