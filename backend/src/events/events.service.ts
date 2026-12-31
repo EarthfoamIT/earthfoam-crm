@@ -15,6 +15,7 @@ export interface CrmEventItem {
   event_key: string;
   title: string;
   country: string;
+  countries: string[];
   event_date: string;
   days_until: number;
   category: EventCategory;
@@ -24,6 +25,74 @@ export interface CrmEventItem {
   notes: string | null;
   is_custom: boolean;
   is_overridden: boolean;
+}
+
+function canonicalEventKey(title: string): string {
+  const clean = String(title || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .trim();
+
+  if (/\b(chinese|lunar)\s+new\s+year\b|\bspring\s+festival\b|\bseollal\b|\btet\b/.test(clean)) {
+    return 'lunar-new-year';
+  }
+  if (/^(new\s+years?(\s+day)?|ano\s+novo|neujahr|jour\s+de\s+lan|nieuwjaar|nyarsdag|capodanno)$/.test(clean)) {
+    return 'new-years-day';
+  }
+  if (/\bchristmas(\s+day)?\b|\bweihnachten\b|\bnoel\b|\bnavidad\b|\bnatal\b/.test(clean) && !/eve|box|2nd|second/.test(clean)) {
+    return 'christmas';
+  }
+  if (/\bboxing\s+day\b|\bsecond\s+day\s+of\s+christmas\b|\bst\.?\s*stephen/.test(clean)) {
+    return 'boxing-day';
+  }
+  if (/\bgood\s+friday\b|\bkarfreitag\b|\bvendredi\s+saint\b/.test(clean)) {
+    return 'good-friday';
+  }
+  if (/\beaster\s+(sunday|day)\b|\bostersonntag\b|\bpasqua\b/.test(clean)) {
+    return 'easter-sunday';
+  }
+  if (/\beaster\s+monday\b|\bostermontag\b|\blundi\s+de\s+paques\b/.test(clean)) {
+    return 'easter-monday';
+  }
+  if (/\b(international\s+)?(workers|labour|labor)\s+day\b|\bmay\s+day\b|\btag\s+der\s+arbeit\b|\bfete\s+du\s+travail\b/.test(clean)) {
+    return 'workers-day';
+  }
+  if (/\beid\s*(al|ul)?[\s-]*fitr\b|\bhari\s+raya\s+(puasa|aidilfitri)\b|\blebaran\b|\bramazan\s+bayrami\b/.test(clean)) {
+    return 'eid-al-fitr';
+  }
+  if (/\beid\s*(al|ul)?[\s-]*adha\b|\bhari\s+raya\s+haji\b|\bkurban\s+bayrami\b/.test(clean)) {
+    return 'eid-al-adha';
+  }
+  if (/\bdiwali\b|\bdeepavali\b/.test(clean)) {
+    return 'diwali';
+  }
+  if (/\bmid[\s-]*autumn\b|\bmoon\s+festival\b|\bchuseok\b/.test(clean)) {
+    return 'mid-autumn';
+  }
+  if (/\bvesak\b|\bwesak\b/.test(clean)) {
+    return 'vesak';
+  }
+  if (/\ball\s+saints\b|\ballerheiligen\b|\btoussaint\b/.test(clean)) {
+    return 'all-saints-day';
+  }
+  if (/\bascension\b|\bchristi\s+himmelfahrt\b/.test(clean)) {
+    return 'ascension-day';
+  }
+  if (/\bwhit\s+monday\b|\bpentecost\s+monday\b|\bpfingstmontag\b/.test(clean)) {
+    return 'whit-monday';
+  }
+  if (/\bassumption\b|\bmaria\s+himmelfahrt\b/.test(clean)) {
+    return 'assumption-day';
+  }
+
+  return (
+    clean
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 80) || 'event'
+  );
 }
 
 const COUNTRY_ALIASES: Record<string, string> = {
@@ -212,10 +281,37 @@ export class EventsService {
     country: string,
     accountCount: number,
     years: number[],
-  ): Array<Omit<CrmEventItem, 'id' | 'days_until' | 'is_custom' | 'is_overridden'>> {
+  ): Array<{
+    canonicalKey: string;
+    singleRuleKey: string;
+    title: string;
+    country: string;
+    event_date: string;
+    category: EventCategory;
+    default_category: EventCategory;
+    account_count: number;
+    suggested_subject: string;
+    notes: string | null;
+  }> {
     const iso = this.resolveIsoCode(country);
     if (!iso) return [];
-    const out: Array<Omit<CrmEventItem, 'id' | 'days_until' | 'is_custom' | 'is_overridden'>> = [];
+    const countrySlug = country
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 40);
+    const out: Array<{
+      canonicalKey: string;
+      singleRuleKey: string;
+      title: string;
+      country: string;
+      event_date: string;
+      category: EventCategory;
+      default_category: EventCategory;
+      account_count: number;
+      suggested_subject: string;
+      notes: string | null;
+    }> = [];
 
     try {
       const countryHd = new Holidays(iso);
@@ -226,20 +322,18 @@ export class EventsService {
           if (!cat) continue;
           const dateStr = String(h.date || '').slice(0, 10);
           if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) continue;
-          const slug = String(h.name || '')
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-|-$/g, '')
-            .slice(0, 60);
+          const title = String(h.name).trim();
+          const canonicalKey = canonicalEventKey(title);
           out.push({
-            event_key: `hl:${iso}:${dateStr}:${slug}`,
-            title: String(h.name).trim(),
+            canonicalKey,
+            singleRuleKey: `rule:hl:${countrySlug}:${canonicalKey}`,
+            title,
             country,
             event_date: dateStr,
             category: cat,
             default_category: cat,
             account_count: accountCount,
-            suggested_subject: `Warm Wishes on ${String(h.name).trim()} — Earthfoam`,
+            suggested_subject: `Warm Wishes on ${title} — Earthfoam`,
             notes: null,
           });
         }
@@ -285,70 +379,154 @@ export class EventsService {
       totalVisibleAccounts += cnt;
     }
 
-    const dbEvents = await this.db.query<any[]>(
-      `SELECT * FROM crm_events WHERE event_date BETWEEN ? AND ? ORDER BY event_date ASC`,
-      [startStr, endStr],
-    );
+    // Load year-independent overrides + in-range custom events
+    const [overrideRows, customRows] = await Promise.all([
+      this.db.query<any[]>(`SELECT * FROM crm_events WHERE is_custom = 0`),
+      this.db.query<any[]>(
+        `SELECT * FROM crm_events WHERE is_custom = 1 AND event_date BETWEEN ? AND ? ORDER BY event_date ASC`,
+        [startStr, endStr],
+      ),
+    ]);
     const overrideByKey = new Map<string, any>();
-    const customRows: any[] = [];
-    for (const row of dbEvents) {
-      if (row.is_custom) {
-        customRows.push(row);
-      } else if (row.event_key) {
+    for (const row of overrideRows) {
+      if (row.event_key) {
         overrideByKey.set(String(row.event_key), row);
       }
     }
 
-    const candidates: CrmEventItem[] = [];
+    // Group non-custom events by (event_date, canonicalKey) so global + multi-country duplicates merge
+    const rawGroups = new Map<
+      string,
+      {
+        event_date: string;
+        canonicalKey: string;
+        globalItem: {
+          title: string;
+          suggested_subject: string;
+          notes: string | null;
+        } | null;
+        countryItems: Array<{
+          country: string;
+          singleRuleKey: string;
+          title: string;
+          category: EventCategory;
+          account_count: number;
+          suggested_subject: string;
+        }>;
+      }
+    >();
 
-    const pushCandidate = (
-      base: Omit<CrmEventItem, 'id' | 'days_until' | 'is_custom' | 'is_overridden'>,
-    ) => {
-      if (base.event_date < startStr || base.event_date > endStr) return;
-      const ov = overrideByKey.get(base.event_key);
-      const effectiveCategory: EventCategory = ov ? ov.category : base.category;
-      const eventDateObj = new Date(`${base.event_date}T00:00:00`);
-      const daysUntil = Math.round((eventDateObj.getTime() - today.getTime()) / 86_400_000);
-      candidates.push({
-        id: ov ? Number(ov.id) : null,
-        event_key: base.event_key,
-        title: ov?.title || base.title,
-        country: base.country,
-        event_date: base.event_date,
-        days_until: daysUntil,
-        category: effectiveCategory,
-        default_category: base.default_category,
-        account_count: base.account_count,
-        suggested_subject: ov?.suggested_subject || base.suggested_subject,
-        notes: ov?.notes || base.notes,
-        is_custom: false,
-        is_overridden: Boolean(ov),
-      });
+    const ensureGroup = (event_date: string, canonicalKey: string) => {
+      const gk = `${event_date}|${canonicalKey}`;
+      if (!rawGroups.has(gk)) {
+        rawGroups.set(gk, {
+          event_date,
+          canonicalKey,
+          globalItem: null,
+          countryItems: [],
+        });
+      }
+      return rawGroups.get(gk)!;
     };
 
     // 1. Country holidays for countries where the user has visible accounts
     for (const [country, cnt] of countryCountMap.entries()) {
       const items = this.buildCountryEvents(country, cnt, years);
       for (const item of items) {
-        pushCandidate(item);
+        if (item.event_date < startStr || item.event_date > endStr) continue;
+        const grp = ensureGroup(item.event_date, item.canonicalKey);
+        if (!grp.countryItems.some((c) => c.country === item.country)) {
+          grp.countryItems.push({
+            country: item.country,
+            singleRuleKey: item.singleRuleKey,
+            title: item.title,
+            category: item.category,
+            account_count: item.account_count,
+            suggested_subject: item.suggested_subject,
+          });
+        }
       }
     }
 
-    // 2. Global International Days
+    // 2. Global International Days (absorbs matching country holidays on the same date)
     for (const yr of years) {
       for (const g of getInternationalDays(yr)) {
-        pushCandidate({
-          event_key: `intl:${yr}:${g.slug}`,
+        if (g.date < startStr || g.date > endStr) continue;
+        const canonicalKey = canonicalEventKey(g.title);
+        const grp = ensureGroup(g.date, canonicalKey);
+        grp.globalItem = {
           title: g.title,
-          country: 'GLOBAL',
-          event_date: g.date,
-          category: 'INTERNATIONAL',
-          default_category: 'INTERNATIONAL',
-          account_count: totalVisibleAccounts,
           suggested_subject: g.subject,
           notes: 'Global observance — relevant across all customer regions',
-        });
+        };
       }
+    }
+
+    const candidates: CrmEventItem[] = [];
+
+    for (const grp of rawGroups.values()) {
+      const eventDateObj = new Date(`${grp.event_date}T00:00:00`);
+      const daysUntil = Math.round((eventDateObj.getTime() - today.getTime()) / 86_400_000);
+
+      if (grp.globalItem) {
+        const ruleKey = `rule:intl:${grp.canonicalKey}`;
+        const ov = overrideByKey.get(ruleKey);
+        const effectiveCat: EventCategory = ov ? ov.category : 'INTERNATIONAL';
+        candidates.push({
+          id: ov ? Number(ov.id) : null,
+          event_key: ruleKey,
+          title: ov?.title || grp.globalItem.title,
+          country: 'GLOBAL',
+          countries: ['GLOBAL'],
+          event_date: grp.event_date,
+          days_until: daysUntil,
+          category: effectiveCat,
+          default_category: 'INTERNATIONAL',
+          account_count: totalVisibleAccounts,
+          suggested_subject: ov?.suggested_subject || grp.globalItem.suggested_subject,
+          notes: ov?.notes || grp.globalItem.notes,
+          is_custom: false,
+          is_overridden: Boolean(ov),
+        });
+        continue;
+      }
+
+      if (grp.countryItems.length === 0) continue;
+
+      const sortedCountries = [...grp.countryItems].sort(
+        (a, b) => b.account_count - a.account_count,
+      );
+      const countriesList = sortedCountries.map((c) => c.country);
+      const isGrouped = countriesList.length > 1;
+      const ruleKey = isGrouped
+        ? `rule:grp:${grp.canonicalKey}`
+        : sortedCountries[0].singleRuleKey;
+      const defaultCat: EventCategory = sortedCountries.some((c) => c.category === 'GREETING')
+        ? 'GREETING'
+        : 'OFFICE_CLOSED';
+      const ov =
+        overrideByKey.get(ruleKey) ||
+        (isGrouped ? null : overrideByKey.get(sortedCountries[0].singleRuleKey));
+      const effectiveCat: EventCategory = ov ? ov.category : defaultCat;
+      const totalAcct = sortedCountries.reduce((sum, c) => sum + c.account_count, 0);
+      const primaryTitle = sortedCountries[0].title;
+
+      candidates.push({
+        id: ov ? Number(ov.id) : null,
+        event_key: ruleKey,
+        title: ov?.title || primaryTitle,
+        country: countriesList.join(','),
+        countries: countriesList,
+        event_date: grp.event_date,
+        days_until: daysUntil,
+        category: effectiveCat,
+        default_category: defaultCat,
+        account_count: totalAcct,
+        suggested_subject: ov?.suggested_subject || sortedCountries[0].suggested_subject,
+        notes: ov?.notes || null,
+        is_custom: false,
+        is_overridden: Boolean(ov),
+      });
     }
 
     // 3. Custom Events (Trade Shows, Regional Campaigns, etc.)
@@ -360,12 +538,17 @@ export class EventsService {
       const eventDateObj = new Date(`${dateStr}T00:00:00`);
       const daysUntil = Math.round((eventDateObj.getTime() - today.getTime()) / 86_400_000);
       const cname = String(row.country || 'GLOBAL').trim();
-      const cnt = cname === 'GLOBAL' ? totalVisibleAccounts : countryCountMap.get(cname) || 0;
+      const countriesList = cname === 'GLOBAL' ? ['GLOBAL'] : cname.split(',').map((s) => s.trim()).filter(Boolean);
+      const cnt =
+        cname === 'GLOBAL'
+          ? totalVisibleAccounts
+          : countriesList.reduce((s, c) => s + (countryCountMap.get(c) || 0), 0);
       candidates.push({
         id: Number(row.id),
         event_key: row.event_key || `custom:${row.id}`,
         title: row.title,
         country: cname,
+        countries: countriesList,
         event_date: dateStr,
         days_until: daysUntil,
         category: row.category,
@@ -383,7 +566,13 @@ export class EventsService {
       if (ev.category === 'OFFICE_CLOSED' && !includeOfficeClosed && filterCategory !== 'OFFICE_CLOSED') {
         return false;
       }
-      if (filterCountry && ev.country !== filterCountry) return false;
+      if (filterCountry) {
+        if (filterCountry === 'GLOBAL') {
+          if (ev.country !== 'GLOBAL') return false;
+        } else if (ev.country !== 'GLOBAL' && !ev.countries.includes(filterCountry)) {
+          return false;
+        }
+      }
       if (filterCategory && filterCategory !== 'ALL' && ev.category !== filterCategory) {
         return false;
       }
@@ -414,19 +603,24 @@ export class EventsService {
     const endStr = toIsoDate(end);
     const years = Array.from(new Set([today.getFullYear(), end.getFullYear()]));
 
-    const dbEvents = await this.db.query<any[]>(
-      `SELECT * FROM crm_events WHERE event_date BETWEEN ? AND ? AND (country = ? OR country = 'GLOBAL')`,
-      [startStr, endStr, clean],
-    );
+    const [overrideRows, customRows] = await Promise.all([
+      this.db.query<any[]>(`SELECT * FROM crm_events WHERE is_custom = 0`),
+      this.db.query<any[]>(
+        `SELECT * FROM crm_events WHERE is_custom = 1 AND event_date BETWEEN ? AND ? AND (country = ? OR country = 'GLOBAL')`,
+        [startStr, endStr, clean],
+      ),
+    ]);
     const overrideByKey = new Map<string, any>();
-    for (const r of dbEvents) {
-      if (!r.is_custom && r.event_key) overrideByKey.set(String(r.event_key), r);
+    for (const r of overrideRows) {
+      if (r.event_key) overrideByKey.set(String(r.event_key), r);
     }
 
     const results: any[] = [];
     for (const item of this.buildCountryEvents(clean, 1, years)) {
       if (item.event_date < startStr || item.event_date > endStr) continue;
-      const ov = overrideByKey.get(item.event_key);
+      const ov =
+        overrideByKey.get(`rule:grp:${item.canonicalKey}`) ||
+        overrideByKey.get(item.singleRuleKey);
       const category = ov ? ov.category : item.category;
       if (category === 'HIDDEN' || category === 'OFFICE_CLOSED') continue;
       const d = new Date(`${item.event_date}T00:00:00`);
@@ -440,8 +634,8 @@ export class EventsService {
       });
     }
 
-    for (const r of dbEvents) {
-      if (!r.is_custom || r.category === 'HIDDEN' || r.category === 'OFFICE_CLOSED') continue;
+    for (const r of customRows) {
+      if (r.category === 'HIDDEN' || r.category === 'OFFICE_CLOSED') continue;
       const dateStr =
         r.event_date instanceof Date ? toIsoDate(r.event_date) : String(r.event_date).slice(0, 10);
       const d = new Date(`${dateStr}T00:00:00`);
@@ -461,12 +655,13 @@ export class EventsService {
   async saveOverride(user: CrmAuthUser, body: any) {
     const eventKey = String(body?.event_key || '').trim();
     const title = String(body?.title || '').trim();
-    const country = String(body?.country || 'GLOBAL').trim();
-    const eventDate = String(body?.event_date || '').slice(0, 10);
+    const country = String(body?.country || 'GLOBAL').trim().slice(0, 80);
+    const rawDate = String(body?.event_date || '').slice(0, 10);
+    const eventDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : toIsoDate(new Date());
     const category = body?.category as EventCategory;
 
-    if (!eventKey || !title || !/^\d{4}-\d{2}-\d{2}$/.test(eventDate)) {
-      throw new BadRequestException('event_key, title, and valid event_date are required.');
+    if (!eventKey || !title) {
+      throw new BadRequestException('event_key and title are required.');
     }
 
     await this.db.execute(
@@ -479,9 +674,9 @@ export class EventsService {
          suggested_subject = COALESCE(VALUES(suggested_subject), suggested_subject),
          notes = COALESCE(VALUES(notes), notes)`,
       [
-        eventKey,
+        eventKey.slice(0, 180),
         title.slice(0, 200),
-        country.slice(0, 80),
+        country,
         eventDate,
         category || 'GREETING',
         body?.suggested_subject ? String(body.suggested_subject).slice(0, 255) : null,

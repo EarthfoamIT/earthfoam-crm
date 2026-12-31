@@ -268,39 +268,51 @@ export const DashboardPage: React.FC = () => {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-            {upcomingEvents.map((ev: any) => (
-              <div
-                key={ev.event_key}
-                className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-bold text-ink truncate">{ev.title}</span>
-                    <StatusChip
-                      label={ev.days_until <= 0 ? 'Today' : `In ${ev.days_until}d`}
-                      tone={ev.days_until <= 7 ? 'brand' : 'neutral'}
-                    />
-                  </div>
-                  <div className="text-[11px] text-muted truncate mt-0.5">
-                    {ev.country === 'GLOBAL' ? 'Global' : ev.country} · {ev.account_count} account(s)
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const p = new URLSearchParams();
-                    if (ev.country && ev.country !== 'GLOBAL') p.set('country', ev.country);
-                    if (ev.suggested_subject) p.set('subject', ev.suggested_subject);
-                    navigate(`/campaigns?${p.toString()}`);
-                  }}
-                  className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-brand-soft text-brand-text text-[11px] font-semibold hover:opacity-90"
-                  title="Prepare Greeting Email"
+            {upcomingEvents.map((ev: any) => {
+              const cList: string[] = Array.isArray(ev?.countries) && ev.countries.length > 0
+                ? ev.countries
+                : String(ev?.country || 'GLOBAL').split(',').map((s) => s.trim()).filter(Boolean);
+              const countryText =
+                cList[0] === 'GLOBAL'
+                  ? 'Global'
+                  : cList.length <= 2
+                    ? cList.join(', ')
+                    : `${cList.slice(0, 2).join(', ')} +${cList.length - 2}`;
+              return (
+                <div
+                  key={ev.event_key}
+                  className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2"
                 >
-                  <Mail className="w-3 h-3" />
-                  Wish
-                </button>
-              </div>
-            ))}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-bold text-ink truncate">{ev.title}</span>
+                      <StatusChip
+                        label={ev.days_until <= 0 ? 'Today' : `In ${ev.days_until}d`}
+                        tone={ev.days_until <= 7 ? 'brand' : 'neutral'}
+                      />
+                    </div>
+                    <div className="text-[11px] text-muted truncate mt-0.5" title={cList.join(', ')}>
+                      {countryText} · {ev.account_count} account(s)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = new URLSearchParams();
+                      const nonGlobal = cList.filter((c) => c && c !== 'GLOBAL');
+                      if (nonGlobal.length > 0) p.set('country', nonGlobal.join(','));
+                      if (ev.suggested_subject) p.set('subject', ev.suggested_subject);
+                      navigate(`/campaigns?${p.toString()}`);
+                    }}
+                    className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-brand-soft text-brand-text text-[11px] font-semibold hover:opacity-90"
+                    title="Prepare Greeting Email"
+                  >
+                    <Mail className="w-3 h-3" />
+                    Wish
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </Card>

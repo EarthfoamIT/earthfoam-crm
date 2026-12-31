@@ -35,6 +35,23 @@ const CATEGORY_META: Record<
   HIDDEN: { label: 'Hidden', tone: 'warning' },
 };
 
+function formatEventCountries(ev: any): { short: string; full: string } {
+  const list: string[] = Array.isArray(ev?.countries) && ev.countries.length > 0
+    ? ev.countries
+    : String(ev?.country || 'GLOBAL').split(',').map((s) => s.trim()).filter(Boolean);
+  if (list.length === 0 || list[0] === 'GLOBAL') {
+    return { short: 'Global (All Countries)', full: 'Global (All Countries)' };
+  }
+  if (list.length <= 3) {
+    const joined = list.join(', ');
+    return { short: joined, full: joined };
+  }
+  return {
+    short: `${list.slice(0, 3).join(', ')} +${list.length - 3} more`,
+    full: list.join(', '),
+  };
+}
+
 function formatCountdown(daysUntil: number): { label: string; tone: 'brand' | 'warning' | 'neutral' } {
   if (daysUntil <= 0) return { label: 'Today', tone: 'brand' };
   if (daysUntil === 1) return { label: 'Tomorrow', tone: 'brand' };
@@ -174,8 +191,12 @@ export const EventsPage: React.FC = () => {
 
   const openCampaignForEvent = (ev: any) => {
     const p = new URLSearchParams();
-    if (ev.country && ev.country !== 'GLOBAL') {
-      p.set('country', ev.country);
+    const list: string[] = Array.isArray(ev?.countries) && ev.countries.length > 0
+      ? ev.countries
+      : String(ev?.country || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const nonGlobal = list.filter((c) => c && c !== 'GLOBAL');
+    if (nonGlobal.length > 0) {
+      p.set('country', nonGlobal.join(','));
     }
     if (ev.suggested_subject) {
       p.set('subject', ev.suggested_subject);
@@ -330,10 +351,18 @@ export const EventsPage: React.FC = () => {
                             <StatusChip label={meta.label} tone={meta.tone} />
                           </div>
                           <div className="text-[11px] text-muted mt-0.5 flex items-center gap-2 flex-wrap">
-                            <span className="inline-flex items-center gap-1 font-semibold text-body">
-                              <Globe className="w-3 h-3 text-muted" />
-                              {ev.country === 'GLOBAL' ? 'Global (All Countries)' : ev.country}
-                            </span>
+                            {(() => {
+                              const cfmt = formatEventCountries(ev);
+                              return (
+                                <span
+                                  className="inline-flex items-center gap-1 font-semibold text-body"
+                                  title={cfmt.full}
+                                >
+                                  <Globe className="w-3 h-3 text-muted" />
+                                  {cfmt.short}
+                                </span>
+                              );
+                            })()}
                             <span>·</span>
                             <span>{ev.account_count} account(s)</span>
                             {ev.notes ? (
