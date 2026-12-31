@@ -1,17 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Download,
   Image as ImageIcon,
   Paperclip,
   RefreshCw,
+  Send,
   Sparkles,
 } from 'lucide-react';
 import api from '@/lib/api';
-import { Button, StatusChip } from '@/components/ui';
+import { Button, Skeleton, StatusChip } from '@/components/ui';
 
 interface GreetingCardStudioProps {
   eventTitle: string;
@@ -33,6 +32,17 @@ type CardStyle = 'cultural' | 'brand_twist';
 type CardAspect = '1:1' | '16:9';
 type LogoCorner = 'bottom-right' | 'bottom-left' | 'top-right';
 type LogoBackdrop = 'pill' | 'clean';
+
+interface ImageChatMsg {
+  id: string;
+  role: 'user' | 'assistant';
+  text?: string;
+  rawBgDataUrl?: string;
+  framedDataUrl?: string;
+  aspectRatio?: CardAspect;
+  concept?: string;
+  cached?: boolean;
+}
 
 function drawRoundedRectPath(
   ctx: CanvasRenderingContext2D,
@@ -56,183 +66,235 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+
+async function composeEarthfoamCard(
+  bgDataUrl: string,
+  aspectRatio: CardAspect,
+  logoImg: HTMLImageElement | null,
+  logoCorner: LogoCorner,
+  logoBackdrop: LogoBackdrop,
+): Promise<string> {
+  const bgImg = await loadImage(bgDataUrl);
+  const W = aspectRatio === '16:9' ? 1200 : 1080;
+  const H = aspectRatio === '16:9' ? 630 : 1080;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return bgDataUrl;
+
+  // 1. Signature Earthfoam cream postcard frame
+  ctx.fillStyle = '#FBF9F5';
+  ctx.fillRect(0, 0, W, H);
+
+  const pad = aspectRatio === '16:9' ? 28 : 44;
+  const artX = pad;
+  const artY = pad;
+  const artW = W - pad * 2;
+  const artH = H - pad * 2;
+
+  // 2. Rounded-corner artwork clip
+  ctx.save();
+  drawRoundedRectPath(ctx, artX, artY, artW, artH, 34);
+  ctx.clip();
+
+  // Cover-crop background image into art box
+  const imgRatio = bgImg.width / bgImg.height;
+  const boxRatio = artW / artH;
+  let drawW = artW;
+  let drawH = artH;
+  let drawX = artX;
+  let drawY = artY;
+  if (imgRatio > boxRatio) {
+    drawH = artH;
+    drawW = artH * imgRatio;
+    drawX = artX - (drawW - artW) / 2;
+  } else {
+    drawW = artW;
+    drawH = artW / imgRatio;
+    drawY = artY - (drawH - artH) / 2;
+  }
+  ctx.drawImage(bgImg, drawX, drawY, drawW, drawH);
+
+  // 3. Pixel-perfect Earthfoam Logo Overlay
+  if (logoImg) {
+    const targetLogoH = aspectRatio === '16:9' ? 44 : 54;
+    const targetLogoW = (logoImg.width / logoImg.height) * targetLogoH;
+    const margin = aspectRatio === '16:9' ? 26 : 34;
+
+    let lx = artX + artW - targetLogoW - margin;
+    let ly = artY + artH - targetLogoH - margin;
+    if (logoCorner === 'bottom-left') {
+      lx = artX + margin;
+      ly = artY + artH - targetLogoH - margin;
+    } else if (logoCorner === 'top-right') {
+      lx = artX + artW - targetLogoW - margin;
+      ly = artY + margin;
+    }
+
+    if (logoBackdrop === 'pill') {
+      const px = 16;
+      const py = 10;
+      ctx.save();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.18)';
+      ctx.shadowBlur = 12;
+      drawRoundedRectPath(
+        ctx,
+        lx - px,
+        ly - py,
+        targetLogoW + px * 2,
+        targetLogoH + py * 2,
+        16,
+      );
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.drawImage(logoImg, lx, ly, targetLogoW, targetLogoH);
+  }
+
+  ctx.restore();
+  return canvas.toDataURL('image/png');
+}
+
 export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   eventTitle,
   country,
   onAttachFile,
-  embedded = false,
 }) => {
-  const [open, setOpen] = useState(embedded);
   const [style, setStyle] = useState<CardStyle>('cultural');
   const [aspectRatio, setAspectRatio] = useState<CardAspect>('1:1');
-  const [customNote, setCustomNote] = useState('');
   const [logoCorner, setLogoCorner] = useState<LogoCorner>('bottom-right');
   const [logoBackdrop, setLogoBackdrop] = useState<LogoBackdrop>('pill');
 
+  const [messages, setMessages] = useState<ImageChatMsg[]>([]);
+  const [chatInput, setChatInput] = useState('');
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState('');
-  const [bgDataUrl, setBgDataUrl] = useState<string | null>(null);
-  const [concept, setConcept] = useState('');
-  const [refineNote, setRefineNote] = useState('');
-  const [isCached, setIsCached] = useState(false);
   const [quota, setQuota] = useState<QuotaInfo | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [attachedId, setAttachedId] = useState<string | null>(null);
 
-  const [copiedImg, setCopiedImg] = useState(false);
-  const [attachedOk, setAttachedOk] = useState(false);
-
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const logoImgRef = useRef<HTMLImageElement | null>(null);
-  const bgImgRef = useRef<HTMLImageElement | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
     api
       .get('/events/greeting-card-quota')
       .then((res) => setQuota(res.data))
       .catch(() => {});
-  }, [open]);
 
-  // Preload Earthfoam logo once
-  useEffect(() => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.src = '/earthfoam-logo.png';
-    img.onload = () => {
-      logoImgRef.current = img;
-      renderCanvas();
-    };
+    loadImage('/earthfoam-logo.png')
+      .then((img) => {
+        logoImgRef.current = img;
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
-    if (!bgDataUrl) {
-      bgImgRef.current = null;
-      return;
-    }
-    const img = new Image();
-    img.onload = () => {
-      bgImgRef.current = img;
-      renderCanvas();
-    };
-    img.src = bgDataUrl;
-  }, [bgDataUrl]);
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, generating]);
 
-  const renderCanvas = () => {
-    const canvas = canvasRef.current;
-    const bgImg = bgImgRef.current;
-    if (!canvas || !bgImg) return;
-
-    const W = aspectRatio === '16:9' ? 1200 : 1080;
-    const H = aspectRatio === '16:9' ? 630 : 1080;
-    canvas.width = W;
-    canvas.height = H;
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    // 1. Signature Earthfoam cream postcard frame
-    ctx.fillStyle = '#FBF9F5';
-    ctx.fillRect(0, 0, W, H);
-
-    const pad = aspectRatio === '16:9' ? 28 : 44;
-    const artX = pad;
-    const artY = pad;
-    const artW = W - pad * 2;
-    const artH = H - pad * 2;
-
-    // 2. Rounded-corner artwork clip
-    ctx.save();
-    drawRoundedRectPath(ctx, artX, artY, artW, artH, 34);
-    ctx.clip();
-
-    // Cover-crop background image into art box
-    const imgRatio = bgImg.width / bgImg.height;
-    const boxRatio = artW / artH;
-    let drawW = artW;
-    let drawH = artH;
-    let drawX = artX;
-    let drawY = artY;
-    if (imgRatio > boxRatio) {
-      drawH = artH;
-      drawW = artH * imgRatio;
-      drawX = artX - (drawW - artW) / 2;
-    } else {
-      drawW = artW;
-      drawH = artW / imgRatio;
-      drawY = artY - (drawH - artH) / 2;
-    }
-    ctx.drawImage(bgImg, drawX, drawY, drawW, drawH);
-
-    // 3. Pixel-perfect Earthfoam Logo Overlay
-    const logoImg = logoImgRef.current;
-    if (logoImg) {
-      const targetLogoH = aspectRatio === '16:9' ? 44 : 54;
-      const targetLogoW = (logoImg.width / logoImg.height) * targetLogoH;
-      const margin = aspectRatio === '16:9' ? 26 : 34;
-
-      let lx = artX + artW - targetLogoW - margin;
-      let ly = artY + artH - targetLogoH - margin;
-      if (logoCorner === 'bottom-left') {
-        lx = artX + margin;
-        ly = artY + artH - targetLogoH - margin;
-      } else if (logoCorner === 'top-right') {
-        lx = artX + artW - targetLogoW - margin;
-        ly = artY + margin;
-      }
-
-      if (logoBackdrop === 'pill') {
-        const px = 16;
-        const py = 10;
-        ctx.save();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.18)';
-        ctx.shadowBlur = 12;
-        drawRoundedRectPath(
-          ctx,
-          lx - px,
-          ly - py,
-          targetLogoW + px * 2,
-          targetLogoH + py * 2,
-          16,
-        );
-        ctx.fill();
-        ctx.restore();
-      }
-      ctx.drawImage(logoImg, lx, ly, targetLogoW, targetLogoH);
-    }
-
-    ctx.restore();
-  };
-
+  // Re-composite existing chat images locally ($0 cost) when logo placement/style changes
   useEffect(() => {
-    renderCanvas();
-  }, [logoCorner, logoBackdrop, aspectRatio]);
+    if (messages.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      const updated = await Promise.all(
+        messages.map(async (m) => {
+          if (m.role !== 'assistant' || !m.rawBgDataUrl) return m;
+          const framed = await composeEarthfoamCard(
+            m.rawBgDataUrl,
+            m.aspectRatio || aspectRatio,
+            logoImgRef.current,
+            logoCorner,
+            logoBackdrop,
+          );
+          return { ...m, framedDataUrl: framed };
+        }),
+      );
+      if (!cancelled) setMessages(updated);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [logoCorner, logoBackdrop]);
 
-  const handleGenerate = async (opts?: { forceRefresh?: boolean; refinement?: string }) => {
+  const latestAssistantImg = [...messages]
+    .reverse()
+    .find((m) => m.role === 'assistant' && m.rawBgDataUrl);
+
+  const sendImageRequest = async (opts?: {
+    forceRefresh?: boolean;
+    instruction?: string;
+    isRefinement?: boolean;
+  }) => {
     const titleToUse = String(eventTitle || '').trim() || 'Holiday Greetings';
-    const refineText = String(opts?.refinement || '').trim();
+    const instr = String(opts?.instruction || '').trim();
+    const isRefine = Boolean(opts?.isRefinement && instr && latestAssistantImg?.rawBgDataUrl);
+
+    const userBubble: ImageChatMsg = {
+      id: `iu-${Date.now()}`,
+      role: 'user',
+      text: isRefine
+        ? instr
+        : instr
+          ? `Generate ${style === 'brand_twist' ? 'Earthfoam Twist' : 'Festive Cultural'} (${aspectRatio}) card: ${instr}`
+          : `Generate ${style === 'brand_twist' ? 'Earthfoam Twist' : 'Festive Cultural'} (${aspectRatio}) card for "${titleToUse}"`,
+    };
+    setMessages((prev) => [...prev, userBubble]);
+    if (instr) setChatInput('');
     setGenerating(true);
     setError('');
+
     try {
       const res = await api.post('/events/generate-greeting-card', {
         eventTitle: titleToUse,
         country: country || undefined,
         style,
         aspectRatio,
-        customNote: customNote.trim() || undefined,
+        customNote: !isRefine && instr ? instr : undefined,
         forceRefresh: Boolean(opts?.forceRefresh),
-        ...(refineText && bgDataUrl
+        ...(isRefine
           ? {
-              refinementInstruction: refineText,
-              previousImageDataUrl: bgDataUrl,
-              previousConcept: concept || undefined,
+              refinementInstruction: instr,
+              previousImageDataUrl: latestAssistantImg!.rawBgDataUrl,
+              previousConcept: latestAssistantImg!.concept || undefined,
             }
           : {}),
       });
-      setBgDataUrl(res.data.image_data_url);
-      if (res.data.concept) setConcept(res.data.concept);
-      setIsCached(Boolean(res.data.cached));
+
+      const rawUrl: string = res.data.image_data_url;
+      const framedUrl = await composeEarthfoamCard(
+        rawUrl,
+        aspectRatio,
+        logoImgRef.current,
+        logoCorner,
+        logoBackdrop,
+      );
+
       if (res.data.quota) setQuota(res.data.quota);
-      if (refineText) setRefineNote('');
+
+      const assistantBubble: ImageChatMsg = {
+        id: `ia-${Date.now()}`,
+        role: 'assistant',
+        rawBgDataUrl: rawUrl,
+        framedDataUrl: framedUrl,
+        aspectRatio,
+        concept: res.data.concept || '',
+        cached: Boolean(res.data.cached),
+      };
+      setMessages((prev) => [...prev, assistantBubble]);
     } catch (err: any) {
       setError(
         err?.response?.data?.message ||
@@ -243,302 +305,301 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
     }
   };
 
-  const handleDownloadPng = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const url = canvas.toDataURL('image/png');
+  const dataUrlToBlob = async (dataUrl: string): Promise<Blob> => {
+    const resp = await fetch(dataUrl);
+    return resp.blob();
+  };
+
+  const handleDownloadPng = (framedDataUrl: string) => {
     const a = document.createElement('a');
-    a.href = url;
+    a.href = framedDataUrl;
     a.download = `Earthfoam_Greeting_${(eventTitle || 'Card').replace(/[^a-z0-9]+/gi, '_')}.png`;
     document.body.appendChild(a);
     a.click();
     a.remove();
   };
 
-  const handleCopyImage = async () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.toBlob(async (blob) => {
-      if (!blob) return;
-      try {
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        setCopiedImg(true);
-        setTimeout(() => setCopiedImg(false), 2000);
-      } catch {
-        setError('Clipboard image copy is not supported in this browser — use Download PNG.');
-      }
-    }, 'image/png');
+  const handleCopyImage = async (id: string, framedDataUrl: string) => {
+    try {
+      const blob = await dataUrlToBlob(framedDataUrl);
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      setError('Clipboard image copy is not supported in this browser — use Download PNG.');
+    }
   };
 
-  const handleAttachToEmail = () => {
-    const canvas = canvasRef.current;
-    if (!canvas || !onAttachFile) return;
-    canvas.toBlob((blob) => {
-      if (!blob) return;
-      const safeName = (eventTitle || 'Greeting').replace(/[^a-z0-9]+/gi, '_');
-      const file = new File([blob], `Earthfoam_${safeName}.png`, { type: 'image/png' });
-      onAttachFile(file);
-      setAttachedOk(true);
-      setTimeout(() => setAttachedOk(false), 2000);
-    }, 'image/png');
+  const handleAttachToEmail = async (id: string, framedDataUrl: string) => {
+    if (!onAttachFile) return;
+    const blob = await dataUrlToBlob(framedDataUrl);
+    const safeName = (eventTitle || 'Greeting').replace(/[^a-z0-9]+/gi, '_');
+    const file = new File([blob], `Earthfoam_${safeName}.png`, { type: 'image/png' });
+    onAttachFile(file);
+    setAttachedId(id);
+    setTimeout(() => setAttachedId(null), 2000);
   };
+
+  const quotaExhausted = quota ? quota.user_remaining <= 0 : false;
 
   return (
-    <div
-      className={
-        embedded
-          ? 'space-y-3'
-          : 'p-2.5 rounded-lg bg-surface-subtle border border-border-subtle space-y-2.5'
-      }
-    >
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        {embedded ? (
-          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-ink">
-            <ImageIcon className="w-3.5 h-3.5 text-brand-text" />
-            <span>Earthfoam Branded Card Designer</span>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-ink hover:text-brand-text"
-          >
-            <ImageIcon className="w-3.5 h-3.5 text-brand-text" />
-            <span>AI Holiday Greeting Card (Optional)</span>
-            {open ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
-        )}
-
-        {quota ? (
-          <StatusChip
-            label={`${quota.user_remaining}/${quota.org_limit} images left today`}
-            tone={quota.user_remaining > 0 ? 'neutral' : 'warning'}
-          />
-        ) : null}
-      </div>
-
-      {open ? (
-        <div className="space-y-2.5 pt-1 border-t border-border-subtle text-xs">
-          {/* Style & Format Row */}
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <div className="inline-flex rounded-lg border border-border bg-white p-0.5 text-[11px]">
-                {[
-                  { id: 'cultural', label: 'Festive Cultural' },
-                  { id: 'brand_twist', label: 'Earthfoam Twist' },
-                ].map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => setStyle(s.id as CardStyle)}
-                    className={`px-2 py-0.5 rounded-md font-semibold ${
-                      style === s.id
-                        ? 'bg-brand-soft text-brand-text'
-                        : 'text-muted hover:text-ink'
-                    }`}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="inline-flex rounded-lg border border-border bg-white p-0.5 text-[11px]">
-                {[
-                  { id: '1:1', label: 'Square (1:1)' },
-                  { id: '16:9', label: 'Banner (16:9)' },
-                ].map((a) => (
-                  <button
-                    key={a.id}
-                    type="button"
-                    onClick={() => setAspectRatio(a.id as CardAspect)}
-                    className={`px-2 py-0.5 rounded-md font-semibold ${
-                      aspectRatio === a.id
-                        ? 'bg-brand-soft text-brand-text'
-                        : 'text-muted hover:text-ink'
-                    }`}
-                  >
-                    {a.label}
-                  </button>
-                ))}
-              </div>
+    <div className="flex flex-col h-[calc(100vh-140px)] min-h-[460px] space-y-3 text-xs">
+      {/* Top Studio Controls */}
+      <div className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle space-y-2 shrink-0">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="inline-flex rounded-lg border border-border bg-white p-0.5 text-[11px]">
+              {[
+                { id: 'cultural', label: 'Festive Cultural' },
+                { id: 'brand_twist', label: 'Earthfoam Twist' },
+              ].map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setStyle(s.id as CardStyle)}
+                  className={`px-2 py-0.5 rounded-md font-semibold ${
+                    style === s.id
+                      ? 'bg-brand-soft text-brand-text'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
             </div>
 
-            <div className="flex items-center gap-1.5">
-              {bgDataUrl ? (
-                <Button
-                  variant="outlined"
-                  size="sm"
-                  disabled={generating || (quota ? quota.user_remaining <= 0 : false)}
-                  onClick={() => handleGenerate({ forceRefresh: true })}
+            <div className="inline-flex rounded-lg border border-border bg-white p-0.5 text-[11px]">
+              {[
+                { id: '1:1', label: '1:1' },
+                { id: '16:9', label: '16:9' },
+              ].map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => setAspectRatio(a.id as CardAspect)}
+                  className={`px-2 py-0.5 rounded-md font-semibold ${
+                    aspectRatio === a.id
+                      ? 'bg-brand-soft text-brand-text'
+                      : 'text-muted hover:text-ink'
+                  }`}
                 >
-                  <RefreshCw className={`w-3 h-3 ${generating ? 'animate-spin' : ''}`} />
-                  Regenerate
-                </Button>
-              ) : null}
+                  {a.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {quota ? (
+            <StatusChip
+              label={`${quota.user_remaining}/${quota.org_limit} images left today`}
+              tone={quota.user_remaining > 0 ? 'neutral' : 'warning'}
+            />
+          ) : null}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5">
+            <select
+              value={logoCorner}
+              onChange={(e) => setLogoCorner(e.target.value as LogoCorner)}
+              aria-label="Logo Corner"
+              className="h-7 rounded-lg border border-border px-2 text-[11px] bg-white"
+            >
+              <option value="bottom-right">Logo: Bottom Right</option>
+              <option value="bottom-left">Logo: Bottom Left</option>
+              <option value="top-right">Logo: Top Right</option>
+            </select>
+            <select
+              value={logoBackdrop}
+              onChange={(e) => setLogoBackdrop(e.target.value as LogoBackdrop)}
+              aria-label="Logo Style"
+              className="h-7 rounded-lg border border-border px-2 text-[11px] bg-white"
+            >
+              <option value="pill">Light Pill Badge</option>
+              <option value="clean">Transparent</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {latestAssistantImg ? (
+              <Button
+                variant="outlined"
+                size="sm"
+                disabled={generating || quotaExhausted}
+                onClick={() => void sendImageRequest({ forceRefresh: true })}
+              >
+                <RefreshCw className={`w-3 h-3 ${generating ? 'animate-spin' : ''}`} />
+                New Concept
+              </Button>
+            ) : (
               <Button
                 variant="tonal"
                 size="sm"
                 disabled={generating || !String(eventTitle || '').trim()}
-                onClick={() => handleGenerate({ forceRefresh: false })}
+                onClick={() => void sendImageRequest({ forceRefresh: false })}
               >
-                {generating ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    Art Directing...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3.5 h-3.5" />
-                    {bgDataUrl ? 'Load / Generate' : 'Generate Card (AI)'}
-                  </>
-                )}
+                <Sparkles className="w-3.5 h-3.5" />
+                Generate Card
               </Button>
-            </div>
+            )}
           </div>
+        </div>
+      </div>
 
-          <input
-            value={customNote}
-            onChange={(e) => setCustomNote(e.target.value)}
-            placeholder="Optional visual note (e.g. lanterns & golden moon, container ship at sea, minimal lotus)"
-            className="w-full h-8 rounded-lg border border-border px-2.5 text-xs bg-white focus:outline-none focus:border-brand"
-          />
+      {/* Visual Chat Stream */}
+      <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+        {messages.length === 0 && !generating ? (
+          <div className="p-6 text-center text-muted space-y-1.5 border border-dashed border-border rounded-xl">
+            <ImageIcon className="w-6 h-6 mx-auto text-brand-text/70" />
+            <div className="font-bold text-ink">AI Holiday Card Designer</div>
+            <p className="text-[11px]">
+              Click <strong>Generate Card</strong> to create a studio-grade Earthfoam holiday card,
+              then chat below to refine colors, mood, or details (within the 5/day cap).
+            </p>
+          </div>
+        ) : null}
 
-          {error ? (
-            <div className="p-2 rounded-lg bg-[#FDE8E7] text-[#B42318] text-[11px] font-semibold">
-              {error}
+        {messages.map((msg) =>
+          msg.role === 'user' ? (
+            <div key={msg.id} className="flex justify-end">
+              <div className="max-w-[85%] px-3 py-2 rounded-2xl rounded-br-sm bg-brand-bg text-ink font-medium">
+                {msg.text}
+              </div>
             </div>
-          ) : null}
-
-          {/* Live Branded Canvas Preview & Text Controls */}
-          {bgDataUrl ? (
-            <div
-              className={`grid grid-cols-1 ${
-                embedded ? '' : 'md:grid-cols-12'
-              } gap-3 pt-1 items-start`}
-            >
-              <div className={embedded ? 'space-y-1.5' : 'md:col-span-7 space-y-1.5'}>
-                <div className="rounded-xl overflow-hidden border border-border bg-white p-1.5">
-                  <canvas
-                    ref={canvasRef}
-                    className="w-full h-auto rounded-lg block"
-                  />
-                </div>
-                {concept ? (
-                  <div className="text-[11px] text-body bg-surface-subtle rounded-lg px-2.5 py-1.5 border border-border-subtle">
-                    <span className="font-bold text-ink">Art Direction:</span> {concept}
+          ) : (
+            <div key={msg.id} className="flex justify-start">
+              <div className="max-w-[95%] w-full p-2.5 rounded-2xl rounded-bl-sm bg-white border border-border-subtle shadow-sm space-y-2">
+                {msg.concept ? (
+                  <div className="text-[11px] text-body">
+                    <span className="font-bold text-ink">Art Direction:</span> {msg.concept}
                   </div>
                 ) : null}
-                {isCached ? (
+
+                {msg.framedDataUrl ? (
+                  <img
+                    src={msg.framedDataUrl}
+                    alt="Earthfoam Holiday Greeting Card"
+                    className="w-full h-auto rounded-xl border border-border-subtle block"
+                  />
+                ) : null}
+
+                {msg.cached ? (
                   <div className="text-[10px] text-muted">
                     Loaded from shared holiday cache ($0 cost · quota unchanged).
                   </div>
                 ) : null}
 
-                {/* Conversational Image Refinement */}
-                <div className="flex items-center gap-1.5 pt-1">
-                  <input
-                    value={refineNote}
-                    onChange={(e) => setRefineNote(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (
-                        e.key === 'Enter' &&
-                        refineNote.trim() &&
-                        !generating &&
-                        !(quota && quota.user_remaining <= 0)
-                      ) {
-                        e.preventDefault();
-                        handleGenerate({ refinement: refineNote });
-                      }
-                    }}
-                    placeholder="Refine this image (e.g. darker matte background, add rubber-tree leaves, warmer lighting)..."
-                    className="flex-1 h-8 rounded-lg border border-border px-2.5 text-xs bg-white focus:outline-none focus:border-brand"
-                  />
-                  <Button
-                    variant="outlined"
-                    size="sm"
-                    disabled={
-                      generating ||
-                      !refineNote.trim() ||
-                      (quota ? quota.user_remaining <= 0 : false)
-                    }
-                    onClick={() => handleGenerate({ refinement: refineNote })}
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    Refine Image
-                  </Button>
-                </div>
-              </div>
-
-              <div className={embedded ? 'space-y-2' : 'md:col-span-5 space-y-2'}>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <div>
-                    <label className="text-[10px] font-bold text-muted block mb-0.5">
-                      Logo Corner
-                    </label>
-                    <select
-                      value={logoCorner}
-                      onChange={(e) => setLogoCorner(e.target.value as LogoCorner)}
-                      className="w-full h-7 rounded-lg border border-border px-1.5 text-[11px] bg-white"
+                {msg.framedDataUrl ? (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {onAttachFile ? (
+                      <Button
+                        variant="tonal"
+                        size="sm"
+                        onClick={() => void handleAttachToEmail(msg.id, msg.framedDataUrl!)}
+                      >
+                        {attachedId === msg.id ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[#067647]" />
+                            Attached to Email
+                          </>
+                        ) : (
+                          <>
+                            <Paperclip className="w-3.5 h-3.5" />
+                            Attach to Email
+                          </>
+                        )}
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="outlined"
+                      size="sm"
+                      onClick={() => void handleCopyImage(msg.id, msg.framedDataUrl!)}
                     >
-                      <option value="bottom-right">Bottom Right</option>
-                      <option value="bottom-left">Bottom Left</option>
-                      <option value="top-right">Top Right</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold text-muted block mb-0.5">
-                      Logo Style
-                    </label>
-                    <select
-                      value={logoBackdrop}
-                      onChange={(e) => setLogoBackdrop(e.target.value as LogoBackdrop)}
-                      className="w-full h-7 rounded-lg border border-border px-1.5 text-[11px] bg-white"
-                    >
-                      <option value="pill">Light Pill Badge</option>
-                      <option value="clean">Transparent</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  <Button variant="outlined" size="sm" onClick={handleCopyImage}>
-                    {copiedImg ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-[#067647]" />
-                        Copied Image
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Copy Image
-                      </>
-                    )}
-                  </Button>
-                  <Button variant="outlined" size="sm" onClick={handleDownloadPng}>
-                    <Download className="w-3.5 h-3.5" />
-                    Download PNG
-                  </Button>
-                  {onAttachFile ? (
-                    <Button variant="tonal" size="sm" onClick={handleAttachToEmail}>
-                      {attachedOk ? (
+                      {copiedId === msg.id ? (
                         <>
                           <Check className="w-3.5 h-3.5 text-[#067647]" />
-                          Attached
+                          Copied Image
                         </>
                       ) : (
                         <>
-                          <Paperclip className="w-3.5 h-3.5" />
-                          Attach to Email
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy Image
                         </>
                       )}
                     </Button>
-                  ) : null}
-                </div>
+                    <Button
+                      variant="outlined"
+                      size="sm"
+                      onClick={() => handleDownloadPng(msg.framedDataUrl!)}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download PNG
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             </div>
-          ) : null}
-        </div>
-      ) : null}
+          ),
+        )}
+
+        {generating ? (
+          <div className="p-3 rounded-2xl bg-white border border-border-subtle space-y-2">
+            <Skeleton className="h-3.5 w-2/3" />
+            <Skeleton className="h-56 w-full rounded-xl" />
+          </div>
+        ) : null}
+
+        {error ? (
+          <div className="p-2 rounded-lg bg-[#FDE8E7] text-[#B42318] text-[11px] font-semibold">
+            {error}
+          </div>
+        ) : null}
+
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Bottom Visual Chat Input */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (chatInput.trim() && !generating) {
+            void sendImageRequest({
+              instruction: chatInput,
+              isRefinement: Boolean(latestAssistantImg),
+            });
+          }
+        }}
+        className="flex items-center gap-2 pt-2 border-t border-border-subtle shrink-0"
+      >
+        <input
+          value={chatInput}
+          onChange={(e) => setChatInput(e.target.value)}
+          disabled={quotaExhausted && Boolean(latestAssistantImg)}
+          placeholder={
+            latestAssistantImg
+              ? 'Refine image (e.g. matte black slate, rubber-tree leaves, warmer glow)...'
+              : 'Optional creative direction before generating...'
+          }
+          className="flex-1 h-9 rounded-lg border border-border px-3 text-xs bg-white focus:outline-none focus:border-brand disabled:bg-surface-muted"
+        />
+        <Button
+          type="submit"
+          variant="primary"
+          size="md"
+          disabled={
+            generating ||
+            (!latestAssistantImg && !String(eventTitle || '').trim()) ||
+            (Boolean(latestAssistantImg) && (!chatInput.trim() || quotaExhausted))
+          }
+        >
+          {generating ? (
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Send className="w-3.5 h-3.5" />
+          )}
+          {latestAssistantImg ? 'Refine' : 'Send'}
+        </Button>
+      </form>
     </div>
   );
 };

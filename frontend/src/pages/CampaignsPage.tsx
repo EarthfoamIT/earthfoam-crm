@@ -1,12 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { ArrowRight, BookmarkPlus, Check, Copy, Download, Edit3, Image as ImageIcon, Mail, Paperclip, RefreshCw, Search, Send, Sparkles, Trash2, Users, X } from 'lucide-react';
+import { ArrowRight, BookmarkPlus, Check, Copy, Download, Edit3, Image as ImageIcon, Mail, Paperclip, Search, Send, Sparkles, Trash2, Users, X } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { canAccess } from '@/lib/permissions';
 import { Button, Card, Modal, MultiSearchSelect, RichTextEditor, SlideOverDrawer, StatusChip } from '@/components/ui';
 import { GreetingCardStudio } from '@/components/GreetingCardStudio';
+import { GreetingTextChat } from '@/components/GreetingTextChat';
 
 export const CampaignsPage: React.FC = () => {
   const { division, user } = useAuth();
@@ -54,19 +55,15 @@ export const CampaignsPage: React.FC = () => {
       ? 'compose'
       : 'audience',
   );
-  const [aiGreetingOpen, setAiGreetingOpen] = useState(() =>
+  const [textChatDrawerOpen, setTextChatDrawerOpen] = useState(() =>
     Boolean(searchParams.get('autoGenerate') === '1' || searchParams.get('event')),
   );
   const [cardDrawerOpen, setCardDrawerOpen] = useState(false);
 
-  // AI Holiday Greeting Generator
-  const [greetingEvent, setGreetingEvent] = useState(
+  // Greeting occasion & copy helpers
+  const [greetingEvent] = useState(
     () => searchParams.get('event') || searchParams.get('subject') || '',
   );
-  const [greetingTone, setGreetingTone] = useState<'warm' | 'formal' | 'short'>('warm');
-  const [greetingRefinement, setGreetingRefinement] = useState('');
-  const [generatingGreeting, setGeneratingGreeting] = useState(false);
-  const [greetingError, setGreetingError] = useState('');
   const [copiedSubject, setCopiedSubject] = useState(false);
   const [copiedBody, setCopiedBody] = useState(false);
 
@@ -76,37 +73,6 @@ export const CampaignsPage: React.FC = () => {
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<\/p>/gi, '\n\n');
     return (tmp.textContent || tmp.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
-  };
-
-  const handleGenerateGreeting = async (refinement?: string) => {
-    const refineText = String(refinement || '').trim();
-    if (!greetingEvent.trim() && !refineText) return;
-    setGeneratingGreeting(true);
-    setGreetingError('');
-    try {
-      const res = await api.post('/events/generate-greeting', {
-        eventTitle: greetingEvent.trim() || subject.trim() || 'Holiday Greetings',
-        country: selectedCountries.join(', ') || undefined,
-        tone: greetingTone,
-        customerType: selectedTypes.join(', ') || undefined,
-        ...(refineText
-          ? {
-              currentSubject: subject,
-              currentBodyText: htmlToPlainText(bodyHtml),
-              refinementInstruction: refineText,
-            }
-          : {}),
-      });
-      if (res.data?.subject) setSubject(res.data.subject);
-      if (res.data?.body_html) setBodyHtml(res.data.body_html);
-      if (refineText) setGreetingRefinement('');
-    } catch (err: any) {
-      setGreetingError(
-        err?.response?.data?.message || 'Failed to generate greeting with AI.',
-      );
-    } finally {
-      setGeneratingGreeting(false);
-    }
   };
 
   const handleCopySubject = async () => {
@@ -125,18 +91,6 @@ export const CampaignsPage: React.FC = () => {
     setCopiedBody(true);
     setTimeout(() => setCopiedBody(false), 2000);
   };
-
-  const autoGenTriggeredRef = useRef(false);
-  useEffect(() => {
-    if (
-      searchParams.get('autoGenerate') === '1' &&
-      greetingEvent.trim() &&
-      !autoGenTriggeredRef.current
-    ) {
-      autoGenTriggeredRef.current = true;
-      void handleGenerateGreeting();
-    }
-  }, [searchParams]);
 
   const { data: countries = [] } = useQuery({
     queryKey: ['countries'],
@@ -629,12 +583,12 @@ export const CampaignsPage: React.FC = () => {
           headerAction={
             <div className="flex items-center gap-1.5 flex-wrap">
               <Button
-                variant={aiGreetingOpen ? 'tonal' : 'outlined'}
+                variant={textChatDrawerOpen ? 'tonal' : 'outlined'}
                 size="sm"
-                onClick={() => setAiGreetingOpen((v) => !v)}
+                onClick={() => setTextChatDrawerOpen(true)}
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                AI Greeting
+                AI Greeting Chat
               </Button>
               <Button
                 variant="outlined"
@@ -718,94 +672,6 @@ export const CampaignsPage: React.FC = () => {
             {sendMsg ? (
               <div className="p-2 rounded-lg bg-[#DCFCE7] text-[#166534] font-semibold">
                 {sendMsg}
-              </div>
-            ) : null}
-
-            {/* Collapsible AI Holiday Greeting Generator */}
-            {aiGreetingOpen ? (
-              <div className="p-2.5 rounded-lg bg-brand-soft/40 border border-brand/30 space-y-2">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="font-bold text-ink inline-flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-brand-text" />
-                    AI Holiday Greeting Generator
-                  </span>
-                  <div className="inline-flex rounded-lg border border-border bg-white p-0.5 text-[11px]">
-                    {(['warm', 'formal', 'short'] as const).map((t) => (
-                      <button
-                        key={t}
-                        type="button"
-                        onClick={() => setGreetingTone(t)}
-                        className={`px-2 py-0.5 rounded-md font-semibold capitalize ${
-                          greetingTone === t
-                            ? 'bg-brand-soft text-brand-text'
-                            : 'text-muted hover:text-ink'
-                        }`}
-                      >
-                        {t}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <input
-                    value={greetingEvent}
-                    onChange={(e) => setGreetingEvent(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleGenerateGreeting();
-                      }
-                    }}
-                    placeholder="Holiday or occasion (e.g. Chinese New Year, Eid, Thanksgiving)"
-                    className="flex-1 min-w-[180px] h-8 rounded-lg border border-border px-2.5 text-xs bg-white focus:outline-none focus:border-brand"
-                  />
-                  <Button
-                    variant="tonal"
-                    size="sm"
-                    disabled={generatingGreeting || !greetingEvent.trim()}
-                    onClick={() => handleGenerateGreeting()}
-                  >
-                    {generatingGreeting ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        Working...
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="w-3.5 h-3.5" />
-                        Generate Greeting
-                      </>
-                    )}
-                  </Button>
-                </div>
-
-                {/* Conversational Refine with AI */}
-                <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-brand/20">
-                  <input
-                    value={greetingRefinement}
-                    onChange={(e) => setGreetingRefinement(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && greetingRefinement.trim() && !generatingGreeting) {
-                        e.preventDefault();
-                        handleGenerateGreeting(greetingRefinement);
-                      }
-                    }}
-                    placeholder="Refine with AI (e.g. mention GOLS organic latex pillows, add factory dates, make shorter)..."
-                    className="flex-1 min-w-[200px] h-8 rounded-lg border border-border px-2.5 text-xs bg-white focus:outline-none focus:border-brand"
-                  />
-                  <Button
-                    variant="outlined"
-                    size="sm"
-                    disabled={generatingGreeting || !greetingRefinement.trim()}
-                    onClick={() => handleGenerateGreeting(greetingRefinement)}
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${generatingGreeting ? 'animate-spin' : ''}`} />
-                    Refine
-                  </Button>
-                </div>
-                {greetingError ? (
-                  <div className="text-[11px] font-semibold text-[#B42318]">{greetingError}</div>
-                ) : null}
               </div>
             ) : null}
 
@@ -976,6 +842,26 @@ export const CampaignsPage: React.FC = () => {
           </div>
         </Card>
       ) : null}
+
+      {/* AI Greeting Text Chat Slide-Over Drawer */}
+      <SlideOverDrawer
+        open={textChatDrawerOpen}
+        onClose={() => setTextChatDrawerOpen(false)}
+        title="AI Holiday Greeting Assistant"
+        subtitle="Chat to draft & refine your greeting, then send it to the email body"
+      >
+        <GreetingTextChat
+          initialEvent={greetingEvent || subject}
+          country={selectedCountries.join(', ')}
+          customerType={selectedTypes.join(', ')}
+          autoStart={searchParams.get('autoGenerate') === '1'}
+          onApplyToEmail={(newSubj, newBodyHtml) => {
+            if (newSubj) setSubject(newSubj);
+            if (newBodyHtml) setBodyHtml(newBodyHtml);
+            setTextChatDrawerOpen(false);
+          }}
+        />
+      </SlideOverDrawer>
 
       {/* AI Greeting Card Studio Slide-Over Drawer */}
       <SlideOverDrawer
