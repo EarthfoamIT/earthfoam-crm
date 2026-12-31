@@ -16,6 +16,37 @@ import { decryptSecret, encryptSecret } from '../common/crypto.util';
 import { CrmAuthUser, splitCsv } from '../common/visibility.util';
 
 const INTERNAL_DOMAINS = new Set(['earthfoam.com', 'earthfoam.lk']);
+const PUBLIC_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'yahoo.co.uk',
+  'hotmail.com',
+  'outlook.com',
+  'live.com',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'aol.com',
+  'protonmail.com',
+  'proton.me',
+  'zoho.com',
+  'yandex.com',
+  'mail.com',
+]);
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isGmailQuotaError(err: any): boolean {
+  const status = err?.code || err?.status || err?.response?.status;
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    status === 429 ||
+    msg.includes('quota exceeded') ||
+    msg.includes('rate limit') ||
+    msg.includes('user-rate limit')
+  );
+}
 
 function extractEmailAddresses(raw?: string | null): string[] {
   if (!raw) return [];
@@ -196,9 +227,30 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async withGmailRetry<T>(fn: () => Promise<T>, label: string): Promise<T> {
+    const delays = [4000, 12000, 25000];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await fn();
+      } catch (err: any) {
+        if (!isGmailQuotaError(err) || attempt >= delays.length) {
+          throw err;
+        }
+        const waitMs = delays[attempt];
+        this.logger.warn(`Gmail quota hit during ${label}; backing off ${waitMs}ms (retry ${attempt + 1}/${delays.length})`);
+        await sleep(waitMs);
+      }
+    }
+  }
+
   private async syncAllActiveAccounts() {
     const accounts = await this.db.query<any[]>(
-      `SELECT id FROM crm_mail_accounts WHERE is_active = 1`,
+      `SELECT id FROM crm_mail_accounts
+       WHERE is_active = 1
+         AND (
+           (provider = 'GMAIL' AND (encrypted_access_token IS NOT NULL OR encrypted_refresh_token IS NOT NULL))
+           OR (provider = 'IMAP' AND encrypted_imap_password IS NOT NULL)
+         )`,
     );
     for (const acc of accounts) {
       await this.syncAccountById(Number(acc.id)).catch((err) =>
@@ -364,16 +416,41 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
 
     const byEmail = new Map<string, { companyId: number | null; contactId: number }>();
     for (const c of contacts) {
-      if (c.email) byEmail.set(c.email, { companyId: c.company_id ? Number(c.company_id) : null, contactId: Number(c.id) });
+      if (c.email) {
+        byEmail.set(c.email, {
+          companyId: c.company_id ? Number(c.company_id) : null,
+          contactId: Number(c.id),
+        });
+      }
     }
 
     const byDomain = new Map<string, number>();
     for (const comp of companies) {
       for (const dom of splitCsv(comp.email_domains)) {
-        byDomain.set(dom.toLowerCase(), Number(comp.id));
+        const clean = dom.toLowerCase();
+        if (clean && !INTERNAL_DOMAINS.has(clean) && !PUBLIC_EMAIL_DOMAINS.has(clean)) {
+          byDomain.set(clean, Number(comp.id));
+        }
       }
     }
-    return { byEmail, byDomain };
+
+    for (const c of contacts) {
+      if (!c.email || !c.company_id) continue;
+      const dom = String(c.email).split('@')[1]?.toLowerCase() || '';
+      if (dom && !INTERNAL_DOMAINS.has(dom) && !PUBLIC_EMAIL_DOMAINS.has(dom) && !byDomain.has(dom)) {
+        byDomain.set(dom, Number(c.company_id));
+      }
+    }
+
+    const searchSet = new Set<string>(byDomain.keys());
+    for (const email of byEmail.keys()) {
+      const dom = email.split('@')[1] || '';
+      if (!dom || !byDomain.has(dom)) {
+        searchSet.add(email);
+      }
+    }
+
+    return { byEmail, byDomain, searchTerms: Array.from(searchSet) };
   }
 
   async syncNow(user: CrmAuthUser, accountId: number) {
@@ -451,51 +528,94 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
     });
 
     const gmail = google.gmail({ version: 'v1', auth: oauth2 });
-    const { byEmail, byDomain } = await this.buildMatchingIndex();
-    const profile = await gmail.users.getProfile({ userId: 'me' });
+    const { byEmail, byDomain, searchTerms } = await this.buildMatchingIndex();
+    const profile = await this.withGmailRetry(
+      () => gmail.users.getProfile({ userId: 'me' }),
+      `${account.email}:getProfile`,
+    );
     const latestHistoryId = profile.data.historyId ? String(profile.data.historyId) : null;
 
     const messageIds = new Set<string>();
     let usedHistory = false;
+    let quotaAborted = false;
 
     if (account.sync_cursor) {
       try {
         let pageToken: string | undefined;
         do {
-          const hist = await gmail.users.history.list({
-            userId: 'me',
-            startHistoryId: String(account.sync_cursor),
-            historyTypes: ['messageAdded'],
-            pageToken,
-          });
+          const hist = await this.withGmailRetry(
+            () =>
+              gmail.users.history.list({
+                userId: 'me',
+                startHistoryId: String(account.sync_cursor),
+                historyTypes: ['messageAdded'],
+                pageToken,
+              }),
+            `${account.email}:history.list`,
+          );
           for (const h of hist.data.history || []) {
             for (const added of h.messagesAdded || []) {
               if (added.message?.id) messageIds.add(added.message.id);
             }
           }
           pageToken = hist.data.nextPageToken || undefined;
+          if (pageToken) await sleep(150);
         } while (pageToken);
         usedHistory = true;
       } catch (err: any) {
-        // 404 means historyId is too old — fall back to 90-day backfill
+        if (isGmailQuotaError(err)) throw err;
+        // 404 means historyId is too old — fall back to customer-targeted backfill
         this.logger.warn(`Gmail history fallback for ${account.email}: ${err?.message || err}`);
       }
     }
 
     if (!usedHistory) {
-      let pageToken: string | undefined;
-      for (let page = 0; page < 2; page++) {
-        const listRes = await gmail.users.messages.list({
-          userId: 'me',
-          q: 'newer_than:90d',
-          maxResults: 200,
-          pageToken,
-        });
+      if (searchTerms.length > 0) {
+        const chunkSize = 20;
+        for (let i = 0; i < searchTerms.length; i += chunkSize) {
+          const chunk = searchTerms.slice(i, i + chunkSize);
+          const q = `newer_than:180d (${chunk.join(' OR ')})`;
+          let pageToken: string | undefined;
+          try {
+            for (let page = 0; page < 2; page++) {
+              const listRes = await this.withGmailRetry(
+                () =>
+                  gmail.users.messages.list({
+                    userId: 'me',
+                    q,
+                    maxResults: 100,
+                    pageToken,
+                  }),
+                `${account.email}:messages.list`,
+              );
+              for (const m of listRes.data.messages || []) {
+                if (m.id) messageIds.add(m.id);
+              }
+              pageToken = listRes.data.nextPageToken || undefined;
+              await sleep(150);
+              if (!pageToken) break;
+            }
+          } catch (err: any) {
+            if (isGmailQuotaError(err)) {
+              quotaAborted = true;
+              break;
+            }
+            throw err;
+          }
+        }
+      } else {
+        const listRes = await this.withGmailRetry(
+          () =>
+            gmail.users.messages.list({
+              userId: 'me',
+              q: 'newer_than:90d',
+              maxResults: 100,
+            }),
+          `${account.email}:messages.list-fallback`,
+        );
         for (const m of listRes.data.messages || []) {
           if (m.id) messageIds.add(m.id);
         }
-        pageToken = listRes.data.nextPageToken || undefined;
-        if (!pageToken) break;
       }
     }
 
@@ -505,118 +625,154 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
 
     for (const msgId of messageIds) {
       checked++;
-      const msgRes = await gmail.users.messages.get({ userId: 'me', id: msgId, format: 'full' });
-      const msg = msgRes.data;
-      const headers = msg.payload?.headers || [];
-      const getHeader = (name: string) =>
-        headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value || '';
-
-      const fromRaw = getHeader('From');
-      const toRaw = getHeader('To');
-      const ccRaw = getHeader('Cc');
-      const subject = getHeader('Subject') || '(no subject)';
-      const dateRaw = getHeader('Date');
-      const rfcId = getHeader('Message-ID') || `gmail-${msg.id}`;
-
-      const fromAddrs = extractEmailAddresses(fromRaw);
-      const fromAddr = fromAddrs[0] || accountEmail;
-      const toAddrs = extractEmailAddresses(toRaw);
-      const ccAddrs = extractEmailAddresses(ccRaw);
-
-      const direction = fromAddr === accountEmail ? 'OUTBOUND' : 'INBOUND';
-      const externalCandidates = [...fromAddrs, ...toAddrs, ...ccAddrs].filter((addr) => {
-        if (addr === accountEmail) return false;
-        const dom = addr.split('@')[1] || '';
-        return !INTERNAL_DOMAINS.has(dom);
-      });
-
-      let match: { companyId: number | null; contactId: number | null } | null = null;
-      for (const addr of externalCandidates) {
-        if (byEmail.has(addr)) {
-          match = byEmail.get(addr)!;
+      let msgRes: any;
+      try {
+        await sleep(150);
+        msgRes = await this.withGmailRetry(
+          () => gmail.users.messages.get({ userId: 'me', id: msgId, format: 'full' }),
+          `${account.email}:messages.get`,
+        );
+      } catch (err: any) {
+        if (isGmailQuotaError(err)) {
+          quotaAborted = true;
+          this.logger.warn(`Gmail sync paused due to quota for ${account.email} after ${checked} checked, ${inserted} inserted`);
           break;
         }
-        const dom = addr.split('@')[1];
-        if (dom && byDomain.has(dom)) {
-          match = { companyId: byDomain.get(dom)!, contactId: null };
-          break;
-        }
+        this.logger.warn(`Gmail message fetch skipped (${msgId}): ${err?.message || err}`);
+        continue;
       }
-      if (!match) continue;
 
-      const { bodyText, attachments } = extractGmailBodyAndAttachments(msg.payload);
-      const sentAt = dateRaw ? new Date(dateRaw) : msg.internalDate ? new Date(Number(msg.internalDate)) : new Date();
-      const snippet = String(msg.snippet || bodyText || subject).slice(0, 480);
+      try {
+        const msg = msgRes.data;
+        const headers = msg.payload?.headers || [];
+        const getHeader = (name: string) =>
+          headers.find((h: any) => h.name?.toLowerCase() === name.toLowerCase())?.value || '';
 
-      const res: any = await this.db.execute(
-        `INSERT IGNORE INTO crm_emails
-          (rfc_message_id, thread_key, company_id, contact_id, mail_account_id, direction,
-           from_email, to_emails, cc_emails, subject, snippet, body_text, has_attachments, sent_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          rfcId.slice(0, 480),
-          String(msg.threadId || rfcId).slice(0, 250),
-          match.companyId,
-          match.contactId,
-          account.id,
-          direction,
-          fromAddr,
-          toAddrs.join(', ') || null,
-          ccAddrs.join(', ') || null,
-          subject.slice(0, 480),
-          snippet,
-          bodyText || null,
-          attachments.length > 0 ? 1 : 0,
-          Number.isNaN(sentAt.getTime()) ? new Date() : sentAt,
-        ],
-      );
+        const fromRaw = getHeader('From');
+        const toRaw = getHeader('To');
+        const ccRaw = getHeader('Cc');
+        const subject = getHeader('Subject') || '(no subject)';
+        const dateRaw = getHeader('Date');
+        const rfcId = getHeader('Message-ID') || `gmail-${msg.id}`;
 
-      if (res.affectedRows > 0) {
-        inserted++;
-        const emailId = Number(res.insertId);
-        for (const att of attachments) {
-          let s3Key: string | null = null;
-          let sizeBytes = att.sizeBytes;
-          try {
-            if (att.attachmentId && att.sizeBytes <= 20 * 1024 * 1024) {
-              const attRes = await gmail.users.messages.attachments.get({
-                userId: 'me',
-                messageId: msgId,
-                id: att.attachmentId,
-              });
-              const rawData = attRes.data?.data;
-              if (rawData) {
-                const buf = Buffer.from(
-                  rawData.replace(/-/g, '+').replace(/_/g, '/'),
-                  'base64',
-                );
-                sizeBytes = buf.length;
-                const safeName = att.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
-                s3Key = await this.uploadBufferToS3(
-                  `crm-attachments/${emailId}/${Date.now()}-${safeName}`,
-                  buf,
-                  att.mimeType,
-                );
-              }
-            }
-          } catch (err: any) {
-            this.logger.warn(`Gmail attachment fetch failed (${att.filename}): ${err?.message}`);
+        const fromAddrs = extractEmailAddresses(fromRaw);
+        const fromAddr = fromAddrs[0] || accountEmail;
+        const toAddrs = extractEmailAddresses(toRaw);
+        const ccAddrs = extractEmailAddresses(ccRaw);
+
+        const direction = fromAddr === accountEmail ? 'OUTBOUND' : 'INBOUND';
+        const externalCandidates = [...fromAddrs, ...toAddrs, ...ccAddrs].filter((addr) => {
+          if (addr === accountEmail) return false;
+          const dom = addr.split('@')[1] || '';
+          return !INTERNAL_DOMAINS.has(dom);
+        });
+
+        let match: { companyId: number | null; contactId: number | null } | null = null;
+        for (const addr of externalCandidates) {
+          if (byEmail.has(addr)) {
+            match = byEmail.get(addr)!;
+            break;
           }
-          await this.db.execute(
-            `INSERT INTO crm_email_attachments (email_id, filename, mime_type, size_bytes, s3_key)
-             VALUES (?, ?, ?, ?, ?)`,
-            [emailId, att.filename, att.mimeType, sizeBytes, s3Key],
-          );
+          const dom = addr.split('@')[1];
+          if (dom && byDomain.has(dom)) {
+            match = { companyId: byDomain.get(dom)!, contactId: null };
+            break;
+          }
         }
+        if (!match) continue;
+
+        const { bodyText, attachments } = extractGmailBodyAndAttachments(msg.payload);
+        const sentAt = dateRaw ? new Date(dateRaw) : msg.internalDate ? new Date(Number(msg.internalDate)) : new Date();
+        const snippet = String(msg.snippet || bodyText || subject).slice(0, 480);
+
+        const res: any = await this.db.execute(
+          `INSERT IGNORE INTO crm_emails
+            (rfc_message_id, thread_key, company_id, contact_id, mail_account_id, direction,
+             from_email, to_emails, cc_emails, subject, snippet, body_text, has_attachments, sent_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            rfcId.slice(0, 480),
+            String(msg.threadId || rfcId).slice(0, 250),
+            match.companyId,
+            match.contactId,
+            account.id,
+            direction,
+            fromAddr,
+            toAddrs.join(', ') || null,
+            ccAddrs.join(', ') || null,
+            subject.slice(0, 480),
+            snippet,
+            bodyText || null,
+            attachments.length > 0 ? 1 : 0,
+            Number.isNaN(sentAt.getTime()) ? new Date() : sentAt,
+          ],
+        );
+
+        if (res.affectedRows > 0) {
+          inserted++;
+          const emailId = Number(res.insertId);
+          for (const att of attachments) {
+            let s3Key: string | null = null;
+            let sizeBytes = att.sizeBytes;
+            try {
+              if (att.attachmentId && att.sizeBytes <= 20 * 1024 * 1024) {
+                await sleep(100);
+                const attRes = await this.withGmailRetry(
+                  () =>
+                    gmail.users.messages.attachments.get({
+                      userId: 'me',
+                      messageId: msgId,
+                      id: att.attachmentId,
+                    }),
+                  `${account.email}:attachments.get`,
+                );
+                const rawData = attRes.data?.data;
+                if (rawData) {
+                  const buf = Buffer.from(
+                    rawData.replace(/-/g, '+').replace(/_/g, '/'),
+                    'base64',
+                  );
+                  sizeBytes = buf.length;
+                  const safeName = att.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+                  s3Key = await this.uploadBufferToS3(
+                    `crm-attachments/${emailId}/${Date.now()}-${safeName}`,
+                    buf,
+                    att.mimeType,
+                  );
+                }
+              }
+            } catch (err: any) {
+              this.logger.warn(`Gmail attachment fetch failed (${att.filename}): ${err?.message}`);
+            }
+            await this.db.execute(
+              `INSERT INTO crm_email_attachments (email_id, filename, mime_type, size_bytes, s3_key)
+               VALUES (?, ?, ?, ?, ?)`,
+              [emailId, att.filename, att.mimeType, sizeBytes, s3Key],
+            );
+          }
+        }
+      } catch (err: any) {
+        this.logger.warn(`Gmail message processing skipped (${msgId}): ${err?.message || err}`);
       }
     }
 
-    await this.db.execute(
-      `UPDATE crm_mail_accounts SET sync_cursor = ?, last_synced_at = NOW() WHERE id = ?`,
-      [latestHistoryId || account.sync_cursor || null, account.id],
+    if (!quotaAborted) {
+      await this.db.execute(
+        `UPDATE crm_mail_accounts SET sync_cursor = ?, last_synced_at = NOW() WHERE id = ?`,
+        [latestHistoryId || account.sync_cursor || null, account.id],
+      );
+    } else if (inserted > 0) {
+      await this.db.execute(
+        `UPDATE crm_mail_accounts SET last_synced_at = NOW() WHERE id = ?`,
+        [account.id],
+      );
+    }
+
+    this.logger.log(
+      `Gmail sync complete for ${account.email}: checked=${checked}, inserted=${inserted}, quotaAborted=${quotaAborted}`,
     );
 
-    return { status: 'ok', checked, inserted };
+    return { status: quotaAborted ? 'partial_quota' : 'ok', checked, inserted };
   }
 
   private async syncImapAccount(account: any) {
