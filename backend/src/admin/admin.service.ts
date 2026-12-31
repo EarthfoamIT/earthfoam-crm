@@ -5,6 +5,7 @@ import {
   CrmAuthUser,
   buildCompanyVisibilityWhere,
   buildOpportunityVisibilityWhere,
+  parseUserPermissions,
   splitCsv,
 } from '../common/visibility.util';
 
@@ -116,9 +117,9 @@ export class AdminService {
       user.role === 'SUPER_ADMIN'
         ? ''
         : `WHERE u.erp_company_id = ${Number(user.erp_company_id ?? 3)}`;
-    return this.db.query(
+    const rows = await this.db.query<any[]>(
       `SELECT u.id, u.email, u.full_name, u.role, u.erp_company_id, u.erp_user_id, u.auth_provider,
-              u.managed_regions, u.managed_countries, u.is_active, u.last_login_at,
+              u.managed_regions, u.managed_countries, u.permissions_json, u.is_active, u.last_login_at,
               GROUP_CONCAT(t.id ORDER BY t.name SEPARATOR ',') AS team_ids,
               GROUP_CONCAT(t.name ORDER BY t.name SEPARATOR ', ') AS team_names
        FROM crm_users u
@@ -128,6 +129,10 @@ export class AdminService {
        GROUP BY u.id
        ORDER BY u.full_name ASC`,
     );
+    return rows.map((r) => ({
+      ...r,
+      permissions: parseUserPermissions(r.role, r.permissions_json),
+    }));
   }
 
   async inviteUser(body: any) {
@@ -144,11 +149,15 @@ export class AdminService {
     const authProvider =
       body?.auth_provider || (email.endsWith('@earthfoam.com') ? 'GOOGLE' : 'PASSWORD');
     const passwordHash = body?.password ? await bcrypt.hash(String(body.password), 10) : null;
+    const permissionsJson =
+      role !== 'SUPER_ADMIN' && role !== 'DIVISION_ADMIN' && body?.permissions
+        ? JSON.stringify(parseUserPermissions(role, JSON.stringify(body.permissions)))
+        : null;
 
     const res = await this.db.execute(
       `INSERT INTO crm_users
-        (email, full_name, role, erp_company_id, erp_user_id, auth_provider, password_hash, managed_regions, managed_countries)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (email, full_name, role, erp_company_id, erp_user_id, auth_provider, password_hash, managed_regions, managed_countries, permissions_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         email,
         fullName,
@@ -159,6 +168,7 @@ export class AdminService {
         passwordHash,
         body?.managed_regions || null,
         body?.managed_countries || null,
+        permissionsJson,
       ],
     );
     const userId = Number(res.insertId);
@@ -213,6 +223,15 @@ export class AdminService {
       fields.push('is_active = ?');
       params.push(body.is_active ? 1 : 0);
     }
+    if (body.permissions !== undefined) {
+      const effectiveRole = body.role || 'REP';
+      fields.push('permissions_json = ?');
+      params.push(
+        effectiveRole === 'SUPER_ADMIN' || effectiveRole === 'DIVISION_ADMIN'
+          ? null
+          : JSON.stringify(parseUserPermissions(effectiveRole, JSON.stringify(body.permissions))),
+      );
+    }
     if (fields.length > 0) {
       params.push(id);
       await this.db.execute(`UPDATE crm_users SET ${fields.join(', ')} WHERE id = ?`, params);
@@ -232,7 +251,7 @@ export class AdminService {
 
   async getUserAccessibleCompanies(targetUserId: number) {
     const rows = await this.db.query<any[]>(
-      `SELECT id, email, full_name, role, erp_company_id, erp_user_id, managed_regions, managed_countries
+      `SELECT id, email, full_name, role, erp_company_id, erp_user_id, managed_regions, managed_countries, permissions_json
        FROM crm_users WHERE id = ? LIMIT 1`,
       [targetUserId],
     );
@@ -260,6 +279,7 @@ export class AdminService {
       managed_regions: u.managed_regions,
       managed_countries: u.managed_countries,
       teamIds,
+      permissions: parseUserPermissions(u.role, u.permissions_json),
     };
 
     const vis = buildCompanyVisibilityWhere(authUser, 'c', null);

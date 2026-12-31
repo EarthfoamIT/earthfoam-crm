@@ -4,10 +4,13 @@ import { useSearchParams } from 'react-router-dom';
 import { BookmarkPlus, Check, Copy, Download, Edit3, Mail, Paperclip, Search, Send, Trash2, X } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
+import { canAccess } from '@/lib/permissions';
 import { Button, Card, Modal, MultiSearchSelect, RichTextEditor, StatusChip } from '@/components/ui';
 
 export const CampaignsPage: React.FC = () => {
   const { division, user } = useAuth();
+  const canEditCampaigns = canAccess(user, 'campaigns', 'EDIT');
+  const canFullCampaigns = canAccess(user, 'campaigns', 'FULL');
   const qc = useQueryClient();
   const [searchParams] = useSearchParams();
 
@@ -216,10 +219,12 @@ export const CampaignsPage: React.FC = () => {
             Filter by region, country, or customer type — export, save templates, or send group emails
           </p>
         </div>
-        <Button variant="outlined" size="sm" onClick={handleExport}>
-          <Download className="w-3.5 h-3.5" />
-          Export Filtered Excel
-        </Button>
+        {canEditCampaigns ? (
+          <Button variant="outlined" size="sm" onClick={handleExport}>
+            <Download className="w-3.5 h-3.5" />
+            Export Filtered Excel
+          </Button>
+        ) : null}
       </div>
 
       {/* Audience Filter Bar */}
@@ -332,17 +337,19 @@ export const CampaignsPage: React.FC = () => {
         <Card
           title="2. Compose Styled Email"
           headerAction={
-            <Button
-              variant="outlined"
-              size="sm"
-              onClick={() => {
-                setTplName(subject || '');
-                setSaveTplOpen(true);
-              }}
-            >
-              <BookmarkPlus className="w-3.5 h-3.5" />
-              Save as Template
-            </Button>
+            canEditCampaigns ? (
+              <Button
+                variant="outlined"
+                size="sm"
+                onClick={() => {
+                  setTplName(subject || '');
+                  setSaveTplOpen(true);
+                }}
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                Save as Template
+              </Button>
+            ) : null
           }
         >
           <div className="space-y-2.5 text-xs">
@@ -465,15 +472,19 @@ export const CampaignsPage: React.FC = () => {
                 }}
               />
             </div>
-            <Button
-              variant="primary"
-              loading={sending}
-              disabled={!subject.trim() || !(preview?.eligibleCount > 0)}
-              onClick={handleSendCampaign}
-            >
-              <Send className="w-3.5 h-3.5" />
-              Send Campaign ({preview?.eligibleCount || 0})
-            </Button>
+            {canFullCampaigns ? (
+              <Button
+                variant="primary"
+                loading={sending}
+                disabled={!subject.trim() || !(preview?.eligibleCount > 0)}
+                onClick={handleSendCampaign}
+              >
+                <Send className="w-3.5 h-3.5" />
+                Send Campaign ({preview?.eligibleCount || 0})
+              </Button>
+            ) : (
+              <StatusChip label="Bulk send requires Full Access" tone="neutral" />
+            )}
           </div>
         </Card>
 

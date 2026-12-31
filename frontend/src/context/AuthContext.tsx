@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import api from '@/lib/api';
+import type { UserPermissions } from '@/lib/permissions';
 
 export interface CrmUser {
   id: number;
@@ -8,6 +9,7 @@ export interface CrmUser {
   role: 'SUPER_ADMIN' | 'DIVISION_ADMIN' | 'MANAGER' | 'REP';
   erp_company_id: number | null;
   teams?: { id: number; name: string; region: string }[];
+  permissions?: UserPermissions;
   signature_html?: string;
 }
 

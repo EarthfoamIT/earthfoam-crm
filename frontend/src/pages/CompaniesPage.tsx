@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
+import { canAccess } from '@/lib/permissions';
 import {
   Button,
   DataTable,
@@ -41,6 +42,10 @@ type DrawerTab = 'overview' | 'emails' | 'opportunities' | 'erp' | 'activity';
 
 export const CompaniesPage: React.FC = () => {
   const { division, user } = useAuth();
+  const canEditCompanies = canAccess(user, 'companies', 'EDIT');
+  const canFullCompanies = canAccess(user, 'companies', 'FULL');
+  const canViewCampaigns = canAccess(user, 'campaigns', 'VIEW');
+  const canExportCampaigns = canAccess(user, 'campaigns', 'EDIT');
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -566,38 +571,46 @@ export const CompaniesPage: React.FC = () => {
           </p>
         </div>
         <div className="flex items-center gap-1.5 flex-wrap">
-          <Button
-            variant="outlined"
-            size="sm"
-            onClick={() => {
-              setImportResult(null);
-              setImportFile(null);
-              setImportOpen(true);
-            }}
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Import Excel
-          </Button>
-          <Button variant="outlined" size="sm" onClick={handleExportList}>
-            <Download className="w-3.5 h-3.5" />
-            Export Email List
-          </Button>
-          <Button
-            variant="tonal"
-            size="sm"
-            onClick={() =>
-              navigate(
-                `/campaigns?country=${encodeURIComponent(getFilterCsv('country'))}&region=${encodeURIComponent(getFilterCsv('region'))}&type=${encodeURIComponent(getFilterCsv('customer_type'))}`,
-              )
-            }
-          >
-            <Mail className="w-3.5 h-3.5" />
-            Bulk Email Filtered
-          </Button>
-          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="w-3.5 h-3.5" />
-            New Prospect / Company
-          </Button>
+          {canFullCompanies ? (
+            <Button
+              variant="outlined"
+              size="sm"
+              onClick={() => {
+                setImportResult(null);
+                setImportFile(null);
+                setImportOpen(true);
+              }}
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Import Excel
+            </Button>
+          ) : null}
+          {canExportCampaigns ? (
+            <Button variant="outlined" size="sm" onClick={handleExportList}>
+              <Download className="w-3.5 h-3.5" />
+              Export Email List
+            </Button>
+          ) : null}
+          {canViewCampaigns ? (
+            <Button
+              variant="tonal"
+              size="sm"
+              onClick={() =>
+                navigate(
+                  `/campaigns?country=${encodeURIComponent(getFilterCsv('country'))}&region=${encodeURIComponent(getFilterCsv('region'))}&type=${encodeURIComponent(getFilterCsv('customer_type'))}`,
+                )
+              }
+            >
+              <Mail className="w-3.5 h-3.5" />
+              Bulk Email Filtered
+            </Button>
+          ) : null}
+          {canEditCompanies ? (
+            <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+              <Plus className="w-3.5 h-3.5" />
+              New Prospect / Company
+            </Button>
+          ) : null}
         </div>
       </div>
 
@@ -710,28 +723,32 @@ export const CompaniesPage: React.FC = () => {
                 label={detail.company.customer_type}
                 tone={customerTypeTone(detail.company.customer_type)}
               />
-              {detail.company.customer_type !== 'CURRENT' ? (
+              {canEditCompanies && detail.company.customer_type !== 'CURRENT' ? (
                 <Button variant="tonal" size="sm" onClick={() => setPromoteOpen(true)}>
                   <ArrowUpRight className="w-3.5 h-3.5" />
                   Promote
                 </Button>
               ) : null}
-              <Button
-                variant="outlined"
-                size="sm"
-                onClick={() => {
-                  setMergeTargetId('');
-                  setMergeOpen(true);
-                }}
-                title="Merge duplicate into another company"
-              >
-                <GitMerge className="w-3.5 h-3.5" />
-                Merge
-              </Button>
-              <Button variant="outlined" size="sm" onClick={() => setEditMode((v) => !v)}>
-                <Edit3 className="w-3.5 h-3.5" />
-                {editMode ? 'Cancel' : 'Edit'}
-              </Button>
+              {canFullCompanies ? (
+                <Button
+                  variant="outlined"
+                  size="sm"
+                  onClick={() => {
+                    setMergeTargetId('');
+                    setMergeOpen(true);
+                  }}
+                  title="Merge duplicate into another company"
+                >
+                  <GitMerge className="w-3.5 h-3.5" />
+                  Merge
+                </Button>
+              ) : null}
+              {canEditCompanies ? (
+                <Button variant="outlined" size="sm" onClick={() => setEditMode((v) => !v)}>
+                  <Edit3 className="w-3.5 h-3.5" />
+                  {editMode ? 'Cancel' : 'Edit'}
+                </Button>
+              ) : null}
             </div>
           ) : null
         }
@@ -888,10 +905,14 @@ export const CompaniesPage: React.FC = () => {
                     ) : null}
                   </div>
                   <div className="flex items-center justify-between pt-2 border-t border-border-subtle">
-                    <Button type="button" variant="danger" size="sm" onClick={handleSoftDeleteCompany}>
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Soft Delete
-                    </Button>
+                    {canFullCompanies ? (
+                      <Button type="button" variant="danger" size="sm" onClick={handleSoftDeleteCompany}>
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Soft Delete
+                      </Button>
+                    ) : (
+                      <span />
+                    )}
                     <Button type="submit" variant="primary" size="sm" loading={saving}>
                       Save Company
                     </Button>
@@ -952,23 +973,25 @@ export const CompaniesPage: React.FC = () => {
                       <h4 className="text-xs font-extrabold uppercase tracking-wider text-muted">
                         Contacts ({detail.contacts?.length || 0})
                       </h4>
-                      <Button
-                        variant="tonal"
-                        size="sm"
-                        onClick={() =>
-                          setContactModal({
-                            full_name: '',
-                            title: '',
-                            email: '',
-                            phone: '',
-                            role_tag: 'PRIMARY',
-                            do_not_email: 0,
-                          })
-                        }
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        Add Contact
-                      </Button>
+                      {canEditCompanies ? (
+                        <Button
+                          variant="tonal"
+                          size="sm"
+                          onClick={() =>
+                            setContactModal({
+                              full_name: '',
+                              title: '',
+                              email: '',
+                              phone: '',
+                              role_tag: 'PRIMARY',
+                              do_not_email: 0,
+                            })
+                          }
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          Add Contact
+                        </Button>
+                      ) : null}
                     </div>
                     <div className="space-y-1.5">
                       {(detail.contacts || []).map((ct: any) => (

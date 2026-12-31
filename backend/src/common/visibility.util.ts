@@ -1,3 +1,56 @@
+export type AccessLevel = 'NONE' | 'VIEW' | 'EDIT' | 'FULL';
+export type CrmModuleKey = 'companies' | 'people' | 'opportunities' | 'campaigns';
+export type UserPermissions = Record<CrmModuleKey, AccessLevel>;
+
+const ACCESS_RANK: Record<AccessLevel, number> = {
+  NONE: 0,
+  VIEW: 1,
+  EDIT: 2,
+  FULL: 3,
+};
+
+export const DEFAULT_PERMISSIONS: UserPermissions = {
+  companies: 'FULL',
+  people: 'FULL',
+  opportunities: 'FULL',
+  campaigns: 'FULL',
+};
+
+export function parseUserPermissions(
+  role: string | undefined,
+  rawJson?: string | null,
+): UserPermissions {
+  if (role === 'SUPER_ADMIN' || role === 'DIVISION_ADMIN') {
+    return { ...DEFAULT_PERMISSIONS };
+  }
+  const base: UserPermissions = { ...DEFAULT_PERMISSIONS };
+  if (!rawJson) return base;
+  try {
+    const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+    if (!parsed || typeof parsed !== 'object') return base;
+    for (const mod of ['companies', 'people', 'opportunities', 'campaigns'] as CrmModuleKey[]) {
+      const val = parsed[mod];
+      if (val === 'NONE' || val === 'VIEW' || val === 'EDIT' || val === 'FULL') {
+        base[mod] = val;
+      }
+    }
+  } catch {
+    // ignore malformed JSON and fall back to defaults
+  }
+  return base;
+}
+
+export function hasModuleAccess(
+  user: CrmAuthUser | undefined,
+  module: CrmModuleKey,
+  minLevel: AccessLevel,
+): boolean {
+  if (!user) return false;
+  if (user.role === 'SUPER_ADMIN' || user.role === 'DIVISION_ADMIN') return true;
+  const current = user.permissions?.[module] ?? 'FULL';
+  return ACCESS_RANK[current] >= ACCESS_RANK[minLevel];
+}
+
 export interface CrmAuthUser {
   id: number;
   email: string;
@@ -8,6 +61,7 @@ export interface CrmAuthUser {
   managed_regions: string | null;
   managed_countries: string | null;
   teamIds: number[];
+  permissions?: UserPermissions;
 }
 
 const BLOCKED_COMPANY_DOMAINS = new Set([

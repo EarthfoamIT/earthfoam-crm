@@ -11,10 +11,20 @@ import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import jwt from 'jsonwebtoken';
 import { DbService } from '../db/db.service';
-import { CrmAuthUser } from '../common/visibility.util';
+import {
+  AccessLevel,
+  CrmAuthUser,
+  CrmModuleKey,
+  hasModuleAccess,
+  parseUserPermissions,
+} from '../common/visibility.util';
 
 export const ROLES_KEY = 'crm_roles';
 export const Roles = (...roles: CrmAuthUser['role'][]) => SetMetadata(ROLES_KEY, roles);
+
+export const PERMISSIONS_KEY = 'crm_permissions';
+export const RequirePermission = (module: CrmModuleKey, minLevel: AccessLevel) =>
+  SetMetadata(PERMISSIONS_KEY, { module, minLevel });
 
 export const CurrentUser = createParamDecorator(
   (_data: unknown, ctx: ExecutionContext): CrmAuthUser => {
@@ -28,6 +38,7 @@ export class JwtAuthGuard implements CanActivate {
   constructor(
     private readonly config: ConfigService,
     private readonly db: DbService,
+    private readonly reflector: Reflector,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -44,7 +55,8 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     const users = await this.db.query<any[]>(
-      `SELECT id, email, full_name, role, erp_company_id, erp_user_id, managed_regions, managed_countries, is_active
+      `SELECT id, email, full_name, role, erp_company_id, erp_user_id,
+              managed_regions, managed_countries, permissions_json, is_active
        FROM crm_users WHERE id = ? LIMIT 1`,
       [payload.sub],
     );
@@ -58,7 +70,7 @@ export class JwtAuthGuard implements CanActivate {
       [user.id],
     );
 
-    req.user = {
+    const authUser: CrmAuthUser = {
       id: Number(user.id),
       email: user.email,
       full_name: user.full_name,
@@ -68,7 +80,19 @@ export class JwtAuthGuard implements CanActivate {
       managed_regions: user.managed_regions || null,
       managed_countries: user.managed_countries || null,
       teamIds: teams.map((t) => Number(t.team_id)),
-    } as CrmAuthUser;
+      permissions: parseUserPermissions(user.role, user.permissions_json),
+    };
+    req.user = authUser;
+
+    const permReq = this.reflector.getAllAndOverride<{
+      module: CrmModuleKey;
+      minLevel: AccessLevel;
+    }>(PERMISSIONS_KEY, [context.getHandler(), context.getClass()]);
+    if (permReq && !hasModuleAccess(authUser, permReq.module, permReq.minLevel)) {
+      throw new ForbiddenException(
+        `You do not have ${permReq.minLevel} access for ${permReq.module}.`,
+      );
+    }
 
     return true;
   }

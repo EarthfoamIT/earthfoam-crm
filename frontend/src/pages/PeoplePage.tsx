@@ -5,12 +5,15 @@ import { ColumnDef, ColumnFiltersState } from '@tanstack/react-table';
 import { ArrowUpRight, Plus, Trash2, UserCheck, UserPlus } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
+import { canAccess } from '@/lib/permissions';
 import { Button, DataTable, Modal, SearchSelect, StatusChip, customerTypeTone } from '@/components/ui';
 import type { HeaderFilterValue } from '@/components/ui/DataTable';
 import { formatDate } from '@/lib/date';
 
 export const PeoplePage: React.FC = () => {
   const { division, user } = useAuth();
+  const canEditPeople = canAccess(user, 'people', 'EDIT');
+  const canFullPeople = canAccess(user, 'people', 'FULL');
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
@@ -318,36 +321,38 @@ export const PeoplePage: React.FC = () => {
             {displayedContacts.length} contact(s) · Click any row to edit or attach to a company
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="tonal"
-            size="sm"
-            onClick={() => {
-              setError('');
-              setForm((prev) => ({
-                ...prev,
-                company_id: '',
-                role_tag: 'PRIMARY',
-                lead_source: 'Exhibition',
-              }));
-              setAddMode('quick');
-            }}
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            Exhibition Quick-Add
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              setError('');
-              setAddMode('full');
-            }}
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Person
-          </Button>
-        </div>
+        {canEditPeople ? (
+          <div className="flex items-center gap-2">
+            <Button
+              variant="tonal"
+              size="sm"
+              onClick={() => {
+                setError('');
+                setForm((prev) => ({
+                  ...prev,
+                  company_id: '',
+                  role_tag: 'PRIMARY',
+                  lead_source: 'Exhibition',
+                }));
+                setAddMode('quick');
+              }}
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              Exhibition Quick-Add
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setError('');
+                setAddMode('full');
+              }}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Person
+            </Button>
+          </div>
+        ) : null}
       </div>
 
       <DataTable
@@ -423,17 +428,23 @@ export const PeoplePage: React.FC = () => {
         title="Edit Contact"
         footer={
           <div className="w-full flex items-center justify-between">
-            <Button variant="danger" size="sm" onClick={handleDelete}>
-              <Trash2 className="w-3.5 h-3.5" />
-              Delete
-            </Button>
+            {canFullPeople ? (
+              <Button variant="danger" size="sm" onClick={handleDelete}>
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete
+              </Button>
+            ) : (
+              <span />
+            )}
             <div className="flex items-center gap-2">
               <Button variant="outlined" onClick={() => setEditingContact(null)}>
-                Cancel
+                {canEditPeople ? 'Cancel' : 'Close'}
               </Button>
-              <Button type="submit" form="edit-contact-form" variant="primary" loading={saving}>
-                Save Changes
-              </Button>
+              {canEditPeople ? (
+                <Button type="submit" form="edit-contact-form" variant="primary" loading={saving}>
+                  Save Changes
+                </Button>
+              ) : null}
             </div>
           </div>
         }

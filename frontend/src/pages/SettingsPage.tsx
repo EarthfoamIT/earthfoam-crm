@@ -6,6 +6,16 @@ import { Copy, Edit3, Eye, Mail, Plus, RefreshCw, Trash2, Unplug, UserPlus, User
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import {
+  ACCESS_PRESETS,
+  DEFAULT_PERMISSIONS,
+  LEVEL_OPTIONS,
+  MODULE_ROWS,
+  getUserPermissions,
+  summarizePermissions,
+  type AccessLevel,
+  type UserPermissions,
+} from '@/lib/permissions';
+import {
   Button,
   Card,
   DataTable,
@@ -95,6 +105,7 @@ export const SettingsPage: React.FC = () => {
     managed_regions: [] as string[],
     managed_countries: [] as string[],
     team_ids: [] as string[],
+    permissions: { ...DEFAULT_PERMISSIONS } as UserPermissions,
   });
 
   const { data: countries = [] } = useQuery({
@@ -168,7 +179,17 @@ export const SettingsPage: React.FC = () => {
         id: 'role',
         accessorKey: 'role',
         header: 'Role',
-        cell: ({ getValue }) => <StatusChip label={String(getValue() || 'REP')} tone="brand" />,
+        cell: ({ row }) => {
+          const summary = summarizePermissions(row.original);
+          return (
+            <div className="flex items-center gap-1 flex-wrap">
+              <StatusChip label={String(row.original.role || 'REP')} tone="brand" />
+              {summary.label !== 'Full Access' ? (
+                <StatusChip label={summary.label} tone={summary.tone} />
+              ) : null}
+            </div>
+          );
+        },
       },
       {
         id: 'erp_company_id',
@@ -293,6 +314,7 @@ export const SettingsPage: React.FC = () => {
           : editUser.managed_countries,
         is_active: editUser.is_active,
         team_ids: (editUser.team_ids_arr || []).map(Number),
+        permissions: editUser.permissions || { ...DEFAULT_PERMISSIONS },
       };
       if (editUser.new_password && String(editUser.new_password).trim()) {
         payload.new_password = String(editUser.new_password).trim();
@@ -467,6 +489,7 @@ export const SettingsPage: React.FC = () => {
                       managed_countries_arr: u.managed_countries
                         ? String(u.managed_countries).split(',').map((s: string) => s.trim()).filter(Boolean)
                         : [],
+                      permissions: getUserPermissions(u),
                     })
                 : undefined
             }
@@ -1073,6 +1096,72 @@ export const SettingsPage: React.FC = () => {
                   placeholder="Select managed countries..."
                 />
               </div>
+
+              <div className="sm:col-span-2 pt-2 border-t border-border-subtle space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-bold text-ink">Module Access Levels</span>
+                  {editUser.role !== 'SUPER_ADMIN' && editUser.role !== 'DIVISION_ADMIN' ? (
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {ACCESS_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            setEditUser({
+                              ...editUser,
+                              permissions: { ...preset.permissions },
+                            })
+                          }
+                          className="px-2 py-0.5 rounded-full border border-border bg-surface-subtle text-[10px] font-semibold text-ink hover:bg-brand-soft hover:text-brand-text"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+                {editUser.role === 'SUPER_ADMIN' || editUser.role === 'DIVISION_ADMIN' ? (
+                  <div className="p-2 rounded-lg bg-surface-subtle border border-border-subtle text-[11px] text-muted">
+                    Admins always have Full Access across all modules.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-border-subtle border border-border-subtle rounded-xl bg-surface-subtle/50">
+                    {MODULE_ROWS.map((mod) => {
+                      const perms = editUser.permissions || DEFAULT_PERMISSIONS;
+                      return (
+                        <div
+                          key={mod.key}
+                          className="px-2.5 py-2 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-ink">{mod.label}</div>
+                            <div className="text-[10px] text-muted truncate">{mod.hint}</div>
+                          </div>
+                          <select
+                            value={perms[mod.key] || 'FULL'}
+                            onChange={(e) =>
+                              setEditUser({
+                                ...editUser,
+                                permissions: {
+                                  ...perms,
+                                  [mod.key]: e.target.value as AccessLevel,
+                                },
+                              })
+                            }
+                            className="h-7 rounded-lg border border-border bg-white px-2 text-xs font-semibold text-ink shrink-0"
+                          >
+                            {LEVEL_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </form>
         ) : null}
@@ -1309,6 +1398,69 @@ export const SettingsPage: React.FC = () => {
                 options={countryOptions}
                 placeholder="Select managed countries..."
               />
+            </div>
+
+            <div className="sm:col-span-2 pt-2 border-t border-border-subtle space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-bold text-ink">Module Access Levels</span>
+                {inviteForm.role !== 'SUPER_ADMIN' && inviteForm.role !== 'DIVISION_ADMIN' ? (
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {ACCESS_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          setInviteForm({
+                            ...inviteForm,
+                            permissions: { ...preset.permissions },
+                          })
+                        }
+                        className="px-2 py-0.5 rounded-full border border-border bg-surface-subtle text-[10px] font-semibold text-ink hover:bg-brand-soft hover:text-brand-text"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+              {inviteForm.role === 'SUPER_ADMIN' || inviteForm.role === 'DIVISION_ADMIN' ? (
+                <div className="p-2 rounded-lg bg-surface-subtle border border-border-subtle text-[11px] text-muted">
+                  Admins always have Full Access across all modules.
+                </div>
+              ) : (
+                <div className="divide-y divide-border-subtle border border-border-subtle rounded-xl bg-surface-subtle/50">
+                  {MODULE_ROWS.map((mod) => (
+                    <div
+                      key={mod.key}
+                      className="px-2.5 py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-ink">{mod.label}</div>
+                        <div className="text-[10px] text-muted truncate">{mod.hint}</div>
+                      </div>
+                      <select
+                        value={inviteForm.permissions[mod.key]}
+                        onChange={(e) =>
+                          setInviteForm({
+                            ...inviteForm,
+                            permissions: {
+                              ...inviteForm.permissions,
+                              [mod.key]: e.target.value as AccessLevel,
+                            },
+                          })
+                        }
+                        className="h-7 rounded-lg border border-border bg-white px-2 text-xs font-semibold text-ink shrink-0"
+                      >
+                        {LEVEL_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </form>

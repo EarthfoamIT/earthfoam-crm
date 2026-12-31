@@ -15,17 +15,23 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { canAccess, type CrmModuleKey } from '@/lib/permissions';
 import { StatusChip } from '@/components/ui';
 import { CommandPalette } from '@/components/CommandPalette';
 
-const NAV_ITEMS = [
+const NAV_ITEMS: Array<{
+  to: string;
+  label: string;
+  icon: any;
+  module?: CrmModuleKey;
+}> = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/companies', label: 'Companies', icon: Building2 },
-  { to: '/people', label: 'People', icon: Users },
-  { to: '/opportunities', label: 'Opportunities', icon: Kanban },
-  { to: '/emails', label: 'Customer Emails', icon: Inbox },
+  { to: '/companies', label: 'Companies', icon: Building2, module: 'companies' },
+  { to: '/people', label: 'People', icon: Users, module: 'people' },
+  { to: '/opportunities', label: 'Opportunities', icon: Kanban, module: 'opportunities' },
+  { to: '/emails', label: 'Customer Emails', icon: Inbox, module: 'companies' },
   { to: '/tasks', label: 'Follow-Ups', icon: CheckSquare },
-  { to: '/campaigns', label: 'Email Lists & Campaigns', icon: Mail },
+  { to: '/campaigns', label: 'Email Lists & Campaigns', icon: Mail, module: 'campaigns' },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
@@ -65,7 +71,7 @@ export const Layout: React.FC = () => {
       </div>
 
       <nav className="flex-1 p-2 space-y-0.5 overflow-y-auto">
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.filter((item) => !item.module || canAccess(user, item.module, 'VIEW')).map((item) => {
           const Icon = item.icon;
           return (
             <NavLink

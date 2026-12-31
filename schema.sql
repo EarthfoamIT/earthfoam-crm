@@ -27,6 +27,7 @@ CREATE TABLE `crm_users` (
   `password_hash` VARCHAR(255) NULL,
   `managed_regions` VARCHAR(500) NULL COMMENT 'Comma-separated regions for MANAGER role',
   `managed_countries` VARCHAR(500) NULL COMMENT 'Comma-separated countries for MANAGER role',
+  `permissions_json` TEXT NULL COMMENT 'Per-module access levels (companies, people, opportunities, campaigns)',
   `avatar_url` VARCHAR(500) NULL,
   `signature_html` MEDIUMTEXT NULL COMMENT 'Per-user HTML email signature',
   `is_active` TINYINT(1) NOT NULL DEFAULT 1,

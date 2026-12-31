@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { google } from 'googleapis';
 import jwt from 'jsonwebtoken';
 import { encryptSecret } from '../common/crypto.util';
+import { parseUserPermissions } from '../common/visibility.util';
 import { DbService } from '../db/db.service';
 
 @Injectable()
@@ -23,7 +24,7 @@ export class AuthService {
 
     const rows = await this.db.query<any[]>(
       `SELECT id, email, full_name, role, erp_company_id, erp_user_id, auth_provider, password_hash,
-              managed_regions, managed_countries, signature_html, is_active
+              managed_regions, managed_countries, permissions_json, signature_html, is_active
        FROM crm_users WHERE LOWER(email) = ? LIMIT 1`,
       [email],
     );
@@ -67,6 +68,7 @@ export class AuthService {
         erp_user_id: user.erp_user_id !== null ? Number(user.erp_user_id) : null,
         managed_regions: user.managed_regions,
         managed_countries: user.managed_countries,
+        permissions: parseUserPermissions(user.role, user.permissions_json),
         signature_html: user.signature_html,
         teams,
       },
@@ -76,7 +78,7 @@ export class AuthService {
   async getProfile(userId: number) {
     const rows = await this.db.query<any[]>(
       `SELECT id, email, full_name, role, erp_company_id, erp_user_id, auth_provider,
-              managed_regions, managed_countries, signature_html, last_login_at
+              managed_regions, managed_countries, permissions_json, signature_html, last_login_at
        FROM crm_users WHERE id = ? LIMIT 1`,
       [userId],
     );
@@ -93,6 +95,7 @@ export class AuthService {
       ...user,
       id: Number(user.id),
       erp_company_id: user.erp_company_id !== null ? Number(user.erp_company_id) : null,
+      permissions: parseUserPermissions(user.role, user.permissions_json),
       teams,
     };
   }

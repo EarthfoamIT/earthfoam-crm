@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
+import { canAccess } from '@/lib/permissions';
 import { Button, DataTable, Modal, SearchSelect, StatusChip } from '@/components/ui';
 import { formatDate, formatDateTime } from '@/lib/date';
 
@@ -189,7 +190,9 @@ const KanbanColumn: React.FC<{
 };
 
 export const OpportunitiesPage: React.FC = () => {
-  const { division } = useAuth();
+  const { division, user } = useAuth();
+  const canEditOpps = canAccess(user, 'opportunities', 'EDIT');
+  const canFullOpps = canAccess(user, 'opportunities', 'FULL');
   const qc = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const [viewMode, setViewMode] = useState<'kanban' | 'table'>('kanban');
@@ -303,12 +306,14 @@ export const OpportunitiesPage: React.FC = () => {
   };
 
   const handleDragStart = (event: DragStartEvent) => {
+    if (!canEditOpps) return;
     const opp = event.active.data.current?.opp || null;
     setActiveDragOpp(opp);
   };
 
   const handleDragEnd = async (event: DragEndEvent) => {
     setActiveDragOpp(null);
+    if (!canEditOpps) return;
     const { active, over } = event;
     if (!over) return;
     const oppId = Number(String(active.id).replace('opp-', ''));
@@ -477,10 +482,12 @@ export const OpportunitiesPage: React.FC = () => {
               Table
             </button>
           </div>
-          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="w-3.5 h-3.5" />
-            New Opportunity
-          </Button>
+          {canEditOpps ? (
+            <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+              <Plus className="w-3.5 h-3.5" />
+              New Opportunity
+            </Button>
+          ) : null}
         </div>
       </div>
 
@@ -566,12 +573,16 @@ export const OpportunitiesPage: React.FC = () => {
         maxWidth="lg"
         footer={
           <div className="w-full flex items-center justify-between">
-            <Button variant="danger" size="sm" onClick={handleDeleteOpp}>
-              <Trash2 className="w-3.5 h-3.5" />
-              Delete
-            </Button>
+            {canFullOpps ? (
+              <Button variant="danger" size="sm" onClick={handleDeleteOpp}>
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete
+              </Button>
+            ) : (
+              <span />
+            )}
             <div className="flex items-center gap-2">
-              {oppTab === 'details' ? (
+              {oppTab === 'details' && canEditOpps ? (
                 <>
                   <Button variant="outlined" onClick={() => setEditingOpp(null)}>
                     Cancel

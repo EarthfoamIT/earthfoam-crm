@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Res, UseGuards } from '@nestjs/common';
 import { Response } from 'express';
-import { CurrentUser, JwtAuthGuard } from '../auth/auth.guard';
+import { CurrentUser, JwtAuthGuard, RequirePermission } from '../auth/auth.guard';
 import { CrmAuthUser } from '../common/visibility.util';
 import { CampaignsService } from './campaigns.service';
 
@@ -9,36 +9,43 @@ import { CampaignsService } from './campaigns.service';
 export class CampaignsController {
   constructor(private readonly campaigns: CampaignsService) {}
 
+  @RequirePermission('campaigns', 'VIEW')
   @Get()
   list() {
     return this.campaigns.listCampaigns();
   }
 
+  @RequirePermission('campaigns', 'VIEW')
   @Get('templates')
   getTemplates(@CurrentUser() user: CrmAuthUser) {
     return this.campaigns.getTemplates(user);
   }
 
+  @RequirePermission('campaigns', 'EDIT')
   @Post('templates')
   createTemplate(@CurrentUser() user: CrmAuthUser, @Body() body: any) {
     return this.campaigns.createTemplate(user, body);
   }
 
+  @RequirePermission('campaigns', 'FULL')
   @Delete('templates/:id')
   deleteTemplate(@Param('id') id: string) {
     return this.campaigns.deleteTemplate(Number(id));
   }
 
+  @RequirePermission('campaigns', 'VIEW')
   @Post('preview')
   preview(@CurrentUser() user: CrmAuthUser, @Body() body: Record<string, any>) {
     return this.campaigns.getAudience(user, body || {});
   }
 
+  @RequirePermission('campaigns', 'FULL')
   @Post('send')
   send(@CurrentUser() user: CrmAuthUser, @Body() body: Record<string, any>) {
     return this.campaigns.sendCampaign(user, body || {});
   }
 
+  @RequirePermission('campaigns', 'EDIT')
   @Post('export-excel')
   async exportExcel(
     @CurrentUser() user: CrmAuthUser,

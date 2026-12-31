@@ -15,7 +15,7 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { CurrentUser, JwtAuthGuard, Roles, RolesGuard } from '../auth/auth.guard';
+import { CurrentUser, JwtAuthGuard, RequirePermission, Roles, RolesGuard } from '../auth/auth.guard';
 import { CrmAuthUser } from '../common/visibility.util';
 import { CompaniesService } from './companies.service';
 
@@ -24,11 +24,13 @@ import { CompaniesService } from './companies.service';
 export class CompaniesController {
   constructor(private readonly companies: CompaniesService) {}
 
+  @RequirePermission('companies', 'VIEW')
   @Get()
   list(@CurrentUser() user: CrmAuthUser, @Query() query: Record<string, string>) {
     return this.companies.list(user, query);
   }
 
+  @RequirePermission('companies', 'FULL')
   @Post('import-excel')
   @UseInterceptors(FileInterceptor('file'))
   importExcel(
@@ -50,6 +52,7 @@ export class CompaniesController {
     return this.companies.syncFromErp(user, body?.division ? Number(body.division) : undefined);
   }
 
+  @RequirePermission('companies', 'FULL')
   @Post('merge')
   merge(
     @CurrentUser() user: CrmAuthUser,
@@ -58,6 +61,7 @@ export class CompaniesController {
     return this.companies.mergeCompanies(user, Number(body?.sourceId), Number(body?.targetId));
   }
 
+  @RequirePermission('companies', 'VIEW')
   @Get('check-duplicate')
   checkDuplicate(
     @CurrentUser() user: CrmAuthUser,
@@ -77,41 +81,49 @@ export class CompaniesController {
     res.send(buffer);
   }
 
+  @RequirePermission('companies', 'VIEW')
   @Get('emails')
   listEmails(@CurrentUser() user: CrmAuthUser, @Query() query: Record<string, string>) {
     return this.companies.listEmails(user, query);
   }
 
+  @RequirePermission('companies', 'VIEW')
   @Get('emails/attachments/:attId/url')
   getAttachmentUrl(@CurrentUser() user: CrmAuthUser, @Param('attId') attId: string) {
     return this.companies.getAttachmentPresignedUrl(user, Number(attId));
   }
 
+  @RequirePermission('companies', 'VIEW')
   @Get(':id')
   getOne(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
     return this.companies.getOne(user, Number(id));
   }
 
+  @RequirePermission('companies', 'VIEW')
   @Get(':id/erp-samples')
   getErpSamples(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
     return this.companies.getErpSamples(user, Number(id));
   }
 
+  @RequirePermission('companies', 'EDIT')
   @Post()
   create(@CurrentUser() user: CrmAuthUser, @Body() body: any) {
     return this.companies.create(user, body);
   }
 
+  @RequirePermission('companies', 'EDIT')
   @Patch(':id')
   update(@CurrentUser() user: CrmAuthUser, @Param('id') id: string, @Body() body: any) {
     return this.companies.update(user, Number(id), body);
   }
 
+  @RequirePermission('companies', 'FULL')
   @Delete(':id')
   remove(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
     return this.companies.softDelete(user, Number(id));
   }
 
+  @RequirePermission('companies', 'EDIT')
   @Post(':id/promote')
   promote(
     @CurrentUser() user: CrmAuthUser,
@@ -121,6 +133,7 @@ export class CompaniesController {
     return this.companies.promote(user, Number(id), body?.target_type);
   }
 
+  @RequirePermission('companies', 'EDIT')
   @Patch('emails/:emailId/pin')
   togglePinEmail(@CurrentUser() user: CrmAuthUser, @Param('emailId') emailId: string) {
     return this.companies.togglePinEmail(user, Number(emailId));
