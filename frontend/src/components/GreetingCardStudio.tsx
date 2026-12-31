@@ -31,7 +31,7 @@ interface QuotaInfo {
 type CardStyle = 'cultural' | 'brand_twist';
 type CardAspect = '1:1' | '16:9';
 type LogoCorner = 'bottom-right' | 'bottom-left' | 'top-right';
-type LogoBackdrop = 'pill' | 'clean';
+type LogoTone = 'white' | 'black';
 
 interface ImageChatMsg {
   id: string;
@@ -82,7 +82,6 @@ async function composeEarthfoamCard(
   aspectRatio: CardAspect,
   logoImg: HTMLImageElement | null,
   logoCorner: LogoCorner,
-  logoBackdrop: LogoBackdrop,
 ): Promise<string> {
   const bgImg = await loadImage(bgDataUrl);
   const W = aspectRatio === '16:9' ? 1200 : 1080;
@@ -127,11 +126,11 @@ async function composeEarthfoamCard(
   }
   ctx.drawImage(bgImg, drawX, drawY, drawW, drawH);
 
-  // 3. Pixel-perfect Earthfoam Logo Overlay
+  // 3. Pixel-perfect Earthfoam Script Wordmark Overlay (no pill box)
   if (logoImg) {
-    const targetLogoH = aspectRatio === '16:9' ? 44 : 54;
-    const targetLogoW = (logoImg.width / logoImg.height) * targetLogoH;
-    const margin = aspectRatio === '16:9' ? 26 : 34;
+    const targetLogoW = aspectRatio === '16:9' ? Math.round(W * 0.19) : Math.round(W * 0.23);
+    const targetLogoH = (logoImg.height / logoImg.width) * targetLogoW;
+    const margin = aspectRatio === '16:9' ? 28 : 38;
 
     let lx = artX + artW - targetLogoW - margin;
     let ly = artY + artH - targetLogoH - margin;
@@ -143,25 +142,11 @@ async function composeEarthfoamCard(
       ly = artY + margin;
     }
 
-    if (logoBackdrop === 'pill') {
-      const px = 16;
-      const py = 10;
-      ctx.save();
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.18)';
-      ctx.shadowBlur = 12;
-      drawRoundedRectPath(
-        ctx,
-        lx - px,
-        ly - py,
-        targetLogoW + px * 2,
-        targetLogoH + py * 2,
-        16,
-      );
-      ctx.fill();
-      ctx.restore();
-    }
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.22)';
+    ctx.shadowBlur = 10;
     ctx.drawImage(logoImg, lx, ly, targetLogoW, targetLogoH);
+    ctx.restore();
   }
 
   ctx.restore();
@@ -176,7 +161,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   const [style, setStyle] = useState<CardStyle>('cultural');
   const [aspectRatio, setAspectRatio] = useState<CardAspect>('1:1');
   const [logoCorner, setLogoCorner] = useState<LogoCorner>('bottom-right');
-  const [logoBackdrop, setLogoBackdrop] = useState<LogoBackdrop>('pill');
+  const [logoTone, setLogoTone] = useState<LogoTone>('white');
 
   const [messages, setMessages] = useState<ImageChatMsg[]>([]);
   const [chatInput, setChatInput] = useState('');
@@ -186,8 +171,12 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [attachedId, setAttachedId] = useState<string | null>(null);
 
-  const logoImgRef = useRef<HTMLImageElement | null>(null);
+  const whiteLogoRef = useRef<HTMLImageElement | null>(null);
+  const blackLogoRef = useRef<HTMLImageElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const getActiveLogo = () =>
+    logoTone === 'black' ? blackLogoRef.current : whiteLogoRef.current;
 
   useEffect(() => {
     api
@@ -195,9 +184,14 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
       .then((res) => setQuota(res.data))
       .catch(() => {});
 
-    loadImage('/earthfoam-logo.png')
+    loadImage('/earthfoam-wordmark-white.png')
       .then((img) => {
-        logoImgRef.current = img;
+        whiteLogoRef.current = img;
+      })
+      .catch(() => {});
+    loadImage('/earthfoam-wordmark-black.png')
+      .then((img) => {
+        blackLogoRef.current = img;
       })
       .catch(() => {});
   }, []);
@@ -206,20 +200,20 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, generating]);
 
-  // Re-composite existing chat images locally ($0 cost) when logo placement/style changes
+  // Re-composite existing chat images locally ($0 cost) when logo corner or tone changes
   useEffect(() => {
     if (messages.length === 0) return;
     let cancelled = false;
     (async () => {
+      const activeLogo = getActiveLogo();
       const updated = await Promise.all(
         messages.map(async (m) => {
           if (m.role !== 'assistant' || !m.rawBgDataUrl) return m;
           const framed = await composeEarthfoamCard(
             m.rawBgDataUrl,
             m.aspectRatio || aspectRatio,
-            logoImgRef.current,
+            activeLogo,
             logoCorner,
-            logoBackdrop,
           );
           return { ...m, framedDataUrl: framed };
         }),
@@ -229,7 +223,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [logoCorner, logoBackdrop]);
+  }, [logoCorner, logoTone]);
 
   const latestAssistantImg = [...messages]
     .reverse()
@@ -279,9 +273,8 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
       const framedUrl = await composeEarthfoamCard(
         rawUrl,
         aspectRatio,
-        logoImgRef.current,
+        getActiveLogo(),
         logoCorner,
-        logoBackdrop,
       );
 
       if (res.data.quota) setQuota(res.data.quota);
@@ -412,13 +405,13 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
               <option value="top-right">Logo: Top Right</option>
             </select>
             <select
-              value={logoBackdrop}
-              onChange={(e) => setLogoBackdrop(e.target.value as LogoBackdrop)}
-              aria-label="Logo Style"
+              value={logoTone}
+              onChange={(e) => setLogoTone(e.target.value as LogoTone)}
+              aria-label="Logo Color"
               className="h-7 rounded-lg border border-border px-2 text-[11px] bg-white"
             >
-              <option value="pill">Light Pill Badge</option>
-              <option value="clean">Transparent</option>
+              <option value="white">Logo: White (Dark BG)</option>
+              <option value="black">Logo: Black (Light BG)</option>
             </select>
           </div>
 

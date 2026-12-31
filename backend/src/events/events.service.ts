@@ -1,4 +1,6 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable } from '@nestjs/common';
+import fs from 'fs';
+import path from 'path';
 import Holidays from 'date-holidays';
 import { DbService } from '../db/db.service';
 import { CrmAuthUser, buildCompanyVisibilityWhere } from '../common/visibility.util';
@@ -920,6 +922,24 @@ export class EventsService {
     };
   }
 
+  private loadLatexReferenceBase64(): string | null {
+    const candidates = [
+      path.resolve(__dirname, '../../assets/earthfoam-latex-ref.webp'),
+      path.resolve(process.cwd(), 'assets/earthfoam-latex-ref.webp'),
+      path.resolve(process.cwd(), 'backend/assets/earthfoam-latex-ref.webp'),
+    ];
+    for (const p of candidates) {
+      try {
+        if (fs.existsSync(p)) {
+          return fs.readFileSync(p).toString('base64');
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+    return null;
+  }
+
   private async createArtDirectorPrompt(params: {
     apiKey: string;
     eventTitle: string;
@@ -929,25 +949,33 @@ export class EventsService {
     customNote: string;
   }): Promise<{ concept: string; imagePrompt: string }> {
     const textModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+    const currentYear = new Date().getFullYear();
     const directorPrompt = [
-      `You are an award-winning luxury B2B advertising Art Director for Earthfoam (a Sri Lankan manufacturer of GOLS-certified organic natural latex foam).`,
-      `Design ONE single minimalist, agency-grade studio photography or editorial visual concept for "${params.eventTitle}"${params.country ? ` (${params.country})` : ''}.`,
-      `Style mode: ${
-        params.style === 'brand_twist'
-          ? 'Earthfoam Brand Twist — cleverly combine ONE iconic Earthfoam element (e.g. a crisp unrolling cream pin-core perforated natural latex foam sheet, fresh green rubber-tree leaves, or an overhead ocean container ship) with ONE subtle holiday motif.'
-          : 'Festive Cultural — ONE single dramatic, refined studio photograph or architectural/editorial scene celebrating the holiday in its authentic colors (e.g. glowing brass lantern at twilight, crimson & gold silk/paper-cut emblem, deep ocean blue, or warm oil lamp).'
-      }`,
-      params.customNote ? `User creative note: ${params.customNote}` : '',
+      `You are an award-winning luxury B2B advertising Art Director for Earthfoam (Sri Lankan manufacturer of GOLS-certified organic natural latex foam).`,
+      `Use Google Search to check authentic cultural symbols, colors, and ${currentYear}/${currentYear + 1} themes (like the exact Lunar zodiac animal if applicable) for "${params.eventTitle}"${params.country ? ` (${params.country})` : ''}.`,
       ``,
-      `STRICT RULES:`,
-      `- ONE cohesive focal subject only. NEVER mix multiple holidays, NEVER create busy clipart collages, stickers, or cartoon clutter.`,
-      `- Integrate ONE short, classy holiday headline/greeting (e.g. "${params.eventTitle}", "Season's Greetings", "Eid Mubarak", or a clever 3-5 word tagline) in clean, high-contrast editorial typography.`,
-      `- Composition: ${params.aspectRatio === '16:9' ? '16:9 wide banner' : '1:1 square postcard'} with clean uncluttered negative space in the bottom-right corner so our company logo can be overlaid afterward.`,
-      `- CRITICAL: Strictly NO company logo, NO brand name "Earthfoam", NO watermarks anywhere in the image (we overlay the real logo separately).`,
-      `- Return ONLY valid JSON:`,
+      `Design ONE profound, minimalist, agency-grade studio photography or editorial concept using the **Rule of Three**:`,
+      `1. ONE clean surface/backdrop (e.g. matte black slate, deep ocean blue, warm cream linen, or twilight navy).`,
+      `2. ONE hero focal object (${
+        params.style === 'brand_twist'
+          ? 'Earthfoam perforated cream natural latex foam sheet/roll or latex block interacting cleverly with the holiday'
+          : 'a single iconic, tasteful cultural object or architectural motif'
+      }).`,
+      `3. ONE subtle natural/holiday accent (e.g. fresh green rubber-tree leaves, a single glowing brass lantern, or subtle gold foil).`,
+      params.customNote ? `User creative direction: ${params.customNote}` : '',
+      ``,
+      `PROFOUND EDITORIAL COPY:`,
+      `- Craft a memorable, poetic, or clever 2-line holiday headline (max 8 words total, e.g. "Unroll a brand new year / Happy New Year 2027" or "Rooted in nature, wishing you peace / Eid Mubarak") in clean high-contrast sans-serif or editorial serif typography.`,
+      ``,
+      `STUDIO PHOTOGRAPHY SPECS & BANS:`,
+      `- Specify medium-format studio lighting (soft directional side-light, natural matte shadows), 90-degree overhead flat-lay or clean minimalist editorial angle, and 35-45% calm negative space.`,
+      `- Composition: ${params.aspectRatio === '16:9' ? '16:9 wide banner' : '1:1 square postcard'} with uncluttered space in the bottom-right corner for our logo overlay.`,
+      `- STRICTLY BAN AI SLOP: NO sparkles, NO lens flares, NO glossy 3D plastic, NO floating confetti, NO busy bokeh bursts, NO cartoon clipart, NO mixed holiday symbols.`,
+      `- CRITICAL: Strictly NO company logo, NO brand name "Earthfoam", NO watermarks anywhere in the image.`,
+      `- Return ONLY valid JSON (no markdown commentary):`,
       `{`,
       `  "concept": "1 concise sentence describing the creative concept and headline.",`,
-      `  "image_prompt": "Detailed 3-4 sentence studio photography / luxury editorial prompt specifying subject, lighting, materials, authentic holiday colors, the exact short holiday headline typography, clean bottom-right negative space, and NO company logo or brand name."`,
+      `  "image_prompt": "Detailed 4-sentence studio photography prompt specifying surface, hero, accent, lighting, negative space, the exact 2-line headline typography, and zero logos/AI slop."`,
       `}`,
     ]
       .filter(Boolean)
@@ -963,10 +991,8 @@ export class EventsService {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: directorPrompt }] }],
-            generationConfig: {
-              temperature: 0.5,
-              responseMimeType: 'application/json',
-            },
+            tools: [{ google_search: {} }],
+            generationConfig: { temperature: 0.45 },
           }),
         },
       );
@@ -977,13 +1003,19 @@ export class EventsService {
             ?.map((p: any) => p?.text || '')
             .join('')
             .trim() || '';
-        const parsed = JSON.parse(
-          raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim(),
-        );
+        const stripped = raw
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        const start = stripped.indexOf('{');
+        const end = stripped.lastIndexOf('}');
+        const jsonStr = start >= 0 && end > start ? stripped.slice(start, end + 1) : stripped;
+        const parsed = JSON.parse(jsonStr);
         if (parsed?.image_prompt) {
           return {
             concept: String(parsed.concept || ''),
-            imagePrompt: `${String(parsed.image_prompt)} Strictly no company logo, no brand name "Earthfoam", and no watermarks; leave clean space in the bottom-right corner for the logo overlay.`,
+            imagePrompt: `${String(parsed.image_prompt)} Strictly no sparkles, no clipart, no company logo, no brand name "Earthfoam", and no watermarks; keep bottom-right corner uncluttered.`,
           };
         }
       }
@@ -995,7 +1027,7 @@ export class EventsService {
       concept: `Minimalist studio visual for ${params.eventTitle}`,
       imagePrompt: `Minimalist luxury studio photography celebrating ${params.eventTitle}${
         params.country ? ` in ${params.country}` : ''
-      }. Single clean focal subject with dramatic soft studio lighting, authentic rich holiday colors, and clean editorial typography reading "${params.eventTitle}". Leave uncluttered negative space in the bottom-right corner. Strictly no company logo, no brand name, and no clipart.`,
+      }. Rule of three: one matte architectural surface, one clean focal subject with soft directional side-lighting and natural shadows, and one subtle natural accent. 40% calm negative space. Clean editorial typography reading "${params.eventTitle}". Uncluttered bottom-right corner. Strictly no sparkles, no confetti, no clipart, no company logo, no brand name.`,
     };
   }
 
@@ -1123,7 +1155,21 @@ export class EventsService {
         customNote,
       });
       concept = directed.concept;
-      requestParts.push({ text: directed.imagePrompt });
+      if (style === 'brand_twist') {
+        const latexRef = this.loadLatexReferenceBase64();
+        if (latexRef) {
+          requestParts.push({
+            inlineData: { mimeType: 'image/webp', data: latexRef },
+          });
+          requestParts.push({
+            text: `Use the attached photograph solely as a material texture reference for Earthfoam's authentic cream perforated pin-core natural latex foam and fresh green rubber-tree leaves (do not copy any embossed logo text). ${directed.imagePrompt}`,
+          });
+        } else {
+          requestParts.push({ text: directed.imagePrompt });
+        }
+      } else {
+        requestParts.push({ text: directed.imagePrompt });
+      }
     }
 
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
