@@ -33,7 +33,9 @@ import {
   customerTypeTone,
 } from '@/components/ui';
 import type { HeaderFilterValue } from '@/components/ui/DataTable';
+import { EmailMessageCard } from '@/components/EmailMessageCard';
 import { formatDate, formatDateTime } from '@/lib/date';
+import { normalizeThreadSubject } from '@/lib/emailFormat';
 
 type DrawerTab = 'overview' | 'emails' | 'opportunities' | 'erp' | 'activity';
 
@@ -285,7 +287,7 @@ export const CompaniesPage: React.FC = () => {
       const hasAtt = sortedAsc.some((m) => m.has_attachments);
       return {
         key,
-        subject: latest.subject || '(no subject)',
+        subject: normalizeThreadSubject(latest.subject),
         latest,
         messages: sortedAsc,
         reps,
@@ -1127,102 +1129,26 @@ export const CompaniesPage: React.FC = () => {
                           </button>
 
                           {isOpen ? (
-                            <div className="divide-y divide-border-subtle">
+                            <div className="p-2.5 space-y-2 bg-surface-subtle/40">
                               {thr.messages.map((m: any, idx: number) => {
                                 const isLast = idx === thr.messages.length - 1;
                                 const msgOpen = expandedMessages[m.id] ?? isLast;
-                                const isInbound = m.direction === 'INBOUND';
                                 return (
-                                  <div
+                                  <EmailMessageCard
                                     key={m.id}
-                                    className={`p-2.5 border-l-4 ${
-                                      isInbound ? 'border-l-[#0284C7] bg-[#E0F2FE]/15' : 'border-l-brand'
-                                    }`}
-                                  >
-                                    <div
-                                      onClick={() =>
-                                        setExpandedMessages((p) => ({ ...p, [m.id]: !msgOpen }))
-                                      }
-                                      className="flex items-center justify-between gap-2 cursor-pointer"
-                                    >
-                                      <div className="text-xs min-w-0">
-                                        <span className="font-bold text-ink">
-                                          {isInbound
-                                            ? m.contact_name || m.from_email
-                                            : `${m.rep_name || m.from_email} (Earthfoam)`}
-                                        </span>
-                                        <span className="text-muted"> → {m.to_emails}</span>
-                                      </div>
-                                      <div className="flex items-center gap-1.5 shrink-0">
-                                        <span className="text-[10px] text-muted">{formatDateTime(m.sent_at)}</span>
-                                        <button
-                                          onClick={async (e) => {
-                                            e.stopPropagation();
-                                            await api.patch(`/companies/emails/${m.id}/pin`);
-                                            qc.invalidateQueries({
-                                              queryKey: ['company-detail', selectedId],
-                                            });
-                                          }}
-                                          className={`p-1 rounded hover:bg-surface-muted ${
-                                            m.is_pinned ? 'text-[#D97706]' : 'text-muted'
-                                          }`}
-                                          title={m.is_pinned ? 'Unpin' : 'Pin key email'}
-                                        >
-                                          <Pin className="w-3 h-3" />
-                                        </button>
-                                      </div>
-                                    </div>
-
-                                    {msgOpen ? (
-                                      <div className="mt-2 space-y-2">
-                                        {m.cc_emails ? (
-                                          <div className="text-[10px] text-muted">
-                                            CC: {m.cc_emails}
-                                          </div>
-                                        ) : null}
-                                        <pre className="whitespace-pre-wrap font-sans text-xs text-body leading-relaxed">
-                                          {m.body_text || m.snippet}
-                                        </pre>
-                                        {m.attachments?.length > 0 ? (
-                                          <div className="flex flex-wrap gap-1.5 pt-1">
-                                            {m.attachments.map((att: any) => (
-                                              <button
-                                                key={att.id}
-                                                type="button"
-                                                onClick={async (e) => {
-                                                  e.stopPropagation();
-                                                  try {
-                                                    const res = await api.get(
-                                                      `/companies/emails/attachments/${att.id}/url`,
-                                                    );
-                                                    if (res.data?.url) window.open(res.data.url, '_blank');
-                                                  } catch (err: any) {
-                                                    window.alert(
-                                                      err?.response?.data?.message ||
-                                                        'Attachment file is not stored in S3.',
-                                                    );
-                                                  }
-                                                }}
-                                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold ${
-                                                  att.s3_key
-                                                    ? 'bg-brand-bg/60 border-brand/40 text-brand-text hover:bg-brand-bg cursor-pointer'
-                                                    : 'bg-surface-muted border-border-subtle text-muted cursor-default'
-                                                }`}
-                                                title={att.s3_key ? 'Open attachment' : 'Metadata only'}
-                                              >
-                                                <Paperclip className="w-3 h-3" />
-                                                {att.filename}
-                                              </button>
-                                            ))}
-                                          </div>
-                                        ) : null}
-                                      </div>
-                                    ) : (
-                                      <div className="text-[11px] text-muted truncate mt-0.5">
-                                        {m.snippet}
-                                      </div>
-                                    )}
-                                  </div>
+                                    compact
+                                    message={m}
+                                    expanded={msgOpen}
+                                    onToggleExpand={() =>
+                                      setExpandedMessages((p) => ({ ...p, [m.id]: !msgOpen }))
+                                    }
+                                    onTogglePin={async () => {
+                                      await api.patch(`/companies/emails/${m.id}/pin`);
+                                      qc.invalidateQueries({
+                                        queryKey: ['company-detail', selectedId],
+                                      });
+                                    }}
+                                  />
                                 );
                               })}
                             </div>

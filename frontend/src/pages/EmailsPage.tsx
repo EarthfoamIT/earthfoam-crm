@@ -13,7 +13,9 @@ import {
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Button, Card, SearchSelect, StatusChip } from '@/components/ui';
-import { formatDate, formatDateTime } from '@/lib/date';
+import { EmailMessageCard } from '@/components/EmailMessageCard';
+import { formatDate } from '@/lib/date';
+import { normalizeThreadSubject, splitQuotedReply } from '@/lib/emailFormat';
 
 interface EmailThread {
   key: string;
@@ -41,6 +43,7 @@ export const EmailsPage: React.FC = () => {
   const [onlyAttachments, setOnlyAttachments] = useState(false);
   const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
   const [mobileShowThread, setMobileShowThread] = useState(false);
+  const [expandedMessages, setExpandedMessages] = useState<Record<number, boolean>>({});
 
   useEffect(() => {
     const cid = searchParams.get('companyId');
@@ -94,7 +97,7 @@ export const EmailsPage: React.FC = () => {
         companyId: Number(latest.company_id),
         companyName: latest.company_name || 'Unknown Company',
         companyCountry: latest.company_country || '',
-        subject: latest.subject || '(no subject)',
+        subject: normalizeThreadSubject(latest.subject),
         messages: sorted,
         latest,
         reps,
@@ -265,7 +268,9 @@ export const EmailsPage: React.FC = () => {
                       </div>
                     </div>
                     <div className="text-[11px] text-muted line-clamp-1">
-                      {thr.latest.snippet || thr.latest.body_text || ''}
+                      {splitQuotedReply(thr.latest.body_text || thr.latest.snippet || '').mainText ||
+                        thr.latest.snippet ||
+                        ''}
                     </div>
                     {thr.reps.length > 0 ? (
                       <div className="text-[10px] text-muted truncate">
@@ -310,110 +315,64 @@ export const EmailsPage: React.FC = () => {
                     {activeThread.messages.length} message(s)
                   </div>
                 </div>
-                <Button
-                  variant="tonal"
-                  size="sm"
-                  onClick={() => navigate(`/companies?open=${activeThread.companyId}`)}
-                >
-                  Open Company
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </Button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {activeThread.messages.length > 1 ? (
+                    <Button
+                      variant="outlined"
+                      size="sm"
+                      onClick={() => {
+                        const allExpanded = activeThread.messages.every(
+                          (m, idx) =>
+                            expandedMessages[m.id] ?? idx === activeThread.messages.length - 1,
+                        );
+                        const next: Record<number, boolean> = {};
+                        activeThread.messages.forEach((m, idx) => {
+                          next[m.id] = allExpanded ? idx === activeThread.messages.length - 1 : true;
+                        });
+                        setExpandedMessages((prev) => ({ ...prev, ...next }));
+                      }}
+                    >
+                      {activeThread.messages.every(
+                        (m, idx) =>
+                          expandedMessages[m.id] ?? idx === activeThread.messages.length - 1,
+                      )
+                        ? 'Collapse Older'
+                        : 'Expand All'}
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant="tonal"
+                    size="sm"
+                    onClick={() => navigate(`/companies?open=${activeThread.companyId}`)}
+                  >
+                    Open Company
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
               </div>
 
-              <div className="p-4 space-y-3 overflow-y-auto flex-1">
-                {activeThread.messages.map((m) => (
-                  <div
-                    key={m.id}
-                    className={`p-3.5 rounded-xl border ${
-                      m.is_pinned
-                        ? 'border-[#F59E0B] bg-[#FFFBEB]/50'
-                        : 'border-border-subtle bg-white'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2 flex-wrap pb-2 border-b border-border-subtle">
-                      <div className="space-y-0.5 text-xs min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <StatusChip
-                            label={m.direction === 'INBOUND' ? 'Inbound' : 'Outbound'}
-                            tone={m.direction === 'INBOUND' ? 'info' : 'brand'}
-                          />
-                          <span className="font-bold text-ink">{m.from_email}</span>
-                          {m.rep_name ? (
-                            <span className="text-[11px] text-muted">· Rep: {m.rep_name}</span>
-                          ) : null}
-                        </div>
-                        {m.to_emails ? (
-                          <div className="text-[11px] text-muted">To: {m.to_emails}</div>
-                        ) : null}
-                        {m.cc_emails ? (
-                          <div className="text-[11px] text-muted">CC: {m.cc_emails}</div>
-                        ) : null}
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-[11px] text-muted">
-                          {formatDateTime(m.sent_at)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.patch(`/companies/emails/${m.id}/pin`);
-                            qc.invalidateQueries({ queryKey: ['customer-emails'] });
-                            qc.invalidateQueries({
-                              queryKey: ['company-detail', activeThread.companyId],
-                            });
-                          }}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                            m.is_pinned
-                              ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]'
-                              : 'bg-surface-subtle border-border text-muted hover:text-ink'
-                          }`}
-                          title={m.is_pinned ? 'Unpin email' : 'Pin key email'}
-                        >
-                          <Pin className="w-3 h-3" />
-                          {m.is_pinned ? 'Pinned' : 'Pin'}
-                        </button>
-                      </div>
-                    </div>
-
-                    <pre className="whitespace-pre-wrap font-sans text-xs text-body leading-relaxed mt-2.5">
-                      {m.body_text || m.snippet || '(no body)'}
-                    </pre>
-
-                    {m.attachments?.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5 pt-2.5 mt-2.5 border-t border-border-subtle">
-                        {m.attachments.map((att: any) => (
-                          <button
-                            key={att.id}
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                const res = await api.get(
-                                  `/companies/emails/attachments/${att.id}/url`,
-                                );
-                                if (res.data?.url) window.open(res.data.url, '_blank');
-                              } catch (err: any) {
-                                window.alert(
-                                  err?.response?.data?.message ||
-                                    'Attachment file is not stored in S3.',
-                                );
-                              }
-                            }}
-                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${
-                              att.s3_key
-                                ? 'bg-brand-bg/60 border-brand/40 text-brand-text hover:bg-brand-bg cursor-pointer'
-                                : 'bg-surface-muted border-border-subtle text-muted cursor-default'
-                            }`}
-                            title={att.s3_key ? 'Open attachment' : 'Metadata only'}
-                          >
-                            <Paperclip className="w-3 h-3" />
-                            {att.filename}
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
+              <div className="p-4 space-y-2.5 overflow-y-auto flex-1">
+                {activeThread.messages.map((m, idx) => {
+                  const isLast = idx === activeThread.messages.length - 1;
+                  const msgOpen = expandedMessages[m.id] ?? isLast;
+                  return (
+                    <EmailMessageCard
+                      key={m.id}
+                      message={m}
+                      expanded={msgOpen}
+                      onToggleExpand={() =>
+                        setExpandedMessages((prev) => ({ ...prev, [m.id]: !msgOpen }))
+                      }
+                      onTogglePin={async () => {
+                        await api.patch(`/companies/emails/${m.id}/pin`);
+                        qc.invalidateQueries({ queryKey: ['customer-emails'] });
+                        qc.invalidateQueries({
+                          queryKey: ['company-detail', activeThread.companyId],
+                        });
+                      }}
+                    />
+                  );
+                })}
               </div>
             </>
           )}

@@ -60,6 +60,23 @@ function decodeBase64Url(data?: string | null): string {
   return Buffer.from(b64, 'base64').toString('utf8');
 }
 
+function extractCleanSnippet(bodyText?: string | null, fallback?: string | null): string {
+  const raw = String(bodyText || fallback || '').replace(/\r\n/g, '\n');
+  const markers = [
+    /\n\s*On\s+[^\n]{8,160}?\bwrote:\s*\n/i,
+    /\n\s*-{3,}\s*Original Message\s*-{3,}\s*\n/i,
+    /\n\s*From:\s*[^\n]+\n\s*(?:Sent|Date):\s*[^\n]+/i,
+    /\n\s*>\s*[^\n]*/,
+  ];
+  let cut = -1;
+  for (const re of markers) {
+    const m = re.exec(raw);
+    if (m && m.index > 0 && (cut === -1 || m.index < cut)) cut = m.index;
+  }
+  const clean = (cut > 0 ? raw.slice(0, cut) : raw).replace(/\s+/g, ' ').trim();
+  return (clean || String(fallback || '')).slice(0, 480);
+}
+
 function stripHtmlTags(html: string): string {
   return html
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
@@ -683,7 +700,7 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
 
         const { bodyText, attachments } = extractGmailBodyAndAttachments(msg.payload);
         const sentAt = dateRaw ? new Date(dateRaw) : msg.internalDate ? new Date(Number(msg.internalDate)) : new Date();
-        const snippet = String(msg.snippet || bodyText || subject).slice(0, 480);
+        const snippet = extractCleanSnippet(bodyText, msg.snippet || subject);
 
         const res: any = await this.db.execute(
           `INSERT IGNORE INTO crm_emails
@@ -823,11 +840,17 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
               if (!match) continue;
 
               let bodyText = '';
+              let rootReference: string | null = null;
               let imapAttachments: Array<{ filename: string; mimeType: string; content: Buffer }> = [];
               if (msg.source) {
                 try {
                   const parsed = await simpleParser(msg.source);
                   bodyText = (parsed.text || (parsed.html ? stripHtmlTags(String(parsed.html)) : '')).trim().slice(0, 50000);
+                  if (Array.isArray(parsed.references) && parsed.references[0]) {
+                    rootReference = String(parsed.references[0]);
+                  } else if (typeof parsed.references === 'string' && parsed.references.trim()) {
+                    rootReference = parsed.references.trim().split(/\s+/)[0];
+                  }
                   imapAttachments = (parsed.attachments || [])
                     .filter((a) => Buffer.isBuffer(a.content) && a.content.length > 0)
                     .map((a) => ({
@@ -840,7 +863,18 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
                 }
               }
 
-              const snippet = (bodyText || env?.subject || '').slice(0, 480);
+              const normalizedSubject = String(env?.subject || '')
+                .replace(/^(?:\s*(?:re|fwd?|aw|sv|vs)\s*:\s*)+/i, '')
+                .trim()
+                .toLowerCase();
+              const imapThreadKey = (
+                rootReference ||
+                env?.inReplyTo ||
+                (normalizedSubject
+                  ? `subj:${match.companyId || 0}:${normalizedSubject}`
+                  : rfcId)
+              ).slice(0, 250);
+              const snippet = extractCleanSnippet(bodyText, env?.subject || '');
 
               const res: any = await this.db.execute(
                 `INSERT IGNORE INTO crm_emails
@@ -849,7 +883,7 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                   rfcId,
-                  (env?.inReplyTo || env?.subject || rfcId).slice(0, 200),
+                  imapThreadKey,
                   match.companyId,
                   match.contactId,
                   account.id,
