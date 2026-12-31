@@ -74,6 +74,7 @@ export const EventsPage: React.FC = () => {
 
   const [customOpen, setCustomOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [updatingKeys, setUpdatingKeys] = useState<Record<string, boolean>>({});
   const [customForm, setCustomForm] = useState({
     title: '',
     country: 'GLOBAL',
@@ -88,16 +89,18 @@ export const EventsPage: React.FC = () => {
     queryFn: async () => (await api.get('/countries')).data,
   });
 
+  const eventsQueryKey = [
+    'crm-events',
+    division,
+    days,
+    countryFilter,
+    categoryFilter,
+    includeOfficeClosed,
+    includeHidden,
+  ];
+
   const { data, isLoading } = useQuery({
-    queryKey: [
-      'crm-events',
-      division,
-      days,
-      countryFilter,
-      categoryFilter,
-      includeOfficeClosed,
-      includeHidden,
-    ],
+    queryKey: eventsQueryKey,
     queryFn: async () => {
       const p = new URLSearchParams({
         days,
@@ -153,20 +156,60 @@ export const EventsPage: React.FC = () => {
     });
   }, [events]);
 
+  const getEventRowKey = (ev: any) =>
+    `${ev.event_key || ''}:${ev.event_date || ''}:${ev.id || ''}`;
+
   const handleTierChange = async (ev: any, nextCategory: string) => {
-    if (ev.is_custom && nextCategory === 'DELETE') {
-      await api.delete(`/events/${ev.id}`);
-    } else {
-      await api.post('/events/override', {
-        event_key: ev.event_key,
-        title: ev.title,
-        country: ev.country,
-        event_date: ev.event_date,
-        category: nextCategory,
-        suggested_subject: ev.suggested_subject,
+    const rowKey = getEventRowKey(ev);
+    const prevData = qc.getQueryData<any>(eventsQueryKey);
+
+    setUpdatingKeys((prev) => ({ ...prev, [rowKey]: true }));
+
+    // Optimistic update: update category (or remove row if it no longer matches active filters)
+    qc.setQueryData(eventsQueryKey, (old: any) => {
+      if (!old || !Array.isArray(old.events)) return old;
+      const matchesTarget = (item: any) => getEventRowKey(item) === rowKey;
+      const nextEvents =
+        nextCategory === 'DELETE'
+          ? old.events.filter((item: any) => !matchesTarget(item))
+          : old.events
+              .map((item: any) =>
+                matchesTarget(item) ? { ...item, category: nextCategory } : item,
+              )
+              .filter((item: any) => {
+                if (!matchesTarget(item)) return true;
+                if (nextCategory === 'HIDDEN' && !includeHidden) return false;
+                if (nextCategory === 'OFFICE_CLOSED' && !includeOfficeClosed) return false;
+                if (categoryFilter !== 'ALL' && nextCategory !== categoryFilter) return false;
+                return true;
+              });
+      return { ...old, events: nextEvents };
+    });
+
+    try {
+      if (ev.is_custom && nextCategory === 'DELETE') {
+        await api.delete(`/events/${ev.id}`);
+      } else {
+        await api.post('/events/override', {
+          event_key: ev.event_key,
+          title: ev.title,
+          country: ev.country,
+          event_date: ev.event_date,
+          category: nextCategory,
+          suggested_subject: ev.suggested_subject,
+        });
+      }
+      qc.invalidateQueries({ queryKey: ['crm-events'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-upcoming-events'] });
+    } catch {
+      qc.setQueryData(eventsQueryKey, prevData);
+    } finally {
+      setUpdatingKeys((prev) => {
+        const next = { ...prev };
+        delete next[rowKey];
+        return next;
       });
     }
-    qc.invalidateQueries({ queryKey: ['crm-events'] });
   };
 
   const handleCreateCustom = async (e: React.FormEvent) => {
@@ -347,6 +390,8 @@ export const EventsPage: React.FC = () => {
                   const meta = CATEGORY_META[ev.category] || CATEGORY_META.GREETING;
                   const countdown = formatCountdown(Number(ev.days_until || 0));
                   const isIntl = ev.category === 'INTERNATIONAL';
+                  const rowKey = getEventRowKey(ev);
+                  const isRowUpdating = Boolean(updatingKeys[rowKey]);
 
                   return (
                     <div
@@ -414,24 +459,33 @@ export const EventsPage: React.FC = () => {
 
                       <div className="flex items-center gap-2 shrink-0 flex-wrap">
                         {isAdmin ? (
-                          <select
-                            aria-label="Priority tier"
-                            value={ev.category}
-                            onChange={(e) => void handleTierChange(ev, e.target.value)}
-                            className="h-7 rounded-lg border border-border bg-white px-2 text-[11px] font-semibold text-body"
-                          >
-                            <option value="GREETING">Key Greeting</option>
-                            <option value="INTERNATIONAL">International</option>
-                            <option value="TRADE_SHOW">Trade Show</option>
-                            <option value="OFFICE_CLOSED">Office Closed</option>
-                            <option value="HIDDEN">Hidden</option>
-                          </select>
+                          <div className="flex items-center gap-1.5">
+                            {isRowUpdating && (
+                              <span className="text-[10px] font-semibold text-muted">
+                                Saving...
+                              </span>
+                            )}
+                            <select
+                              aria-label="Priority tier"
+                              value={ev.category}
+                              disabled={isRowUpdating}
+                              onChange={(e) => void handleTierChange(ev, e.target.value)}
+                              className="h-7 rounded-lg border border-border bg-white px-2 text-[11px] font-semibold text-body disabled:opacity-60 disabled:cursor-wait"
+                            >
+                              <option value="GREETING">Key Greeting</option>
+                              <option value="INTERNATIONAL">International</option>
+                              <option value="TRADE_SHOW">Trade Show</option>
+                              <option value="OFFICE_CLOSED">Office Closed</option>
+                              <option value="HIDDEN">Hidden</option>
+                            </select>
+                          </div>
                         ) : null}
                         {isAdmin && ev.is_custom && ev.id ? (
                           <button
                             type="button"
+                            disabled={isRowUpdating}
                             onClick={() => void handleTierChange(ev, 'DELETE')}
-                            className="p-1.5 rounded-lg text-muted hover:text-[#B42318] hover:bg-[#FDE8E7]"
+                            className="p-1.5 rounded-lg text-muted hover:text-[#B42318] hover:bg-[#FDE8E7] disabled:opacity-50"
                             title="Delete custom event"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
