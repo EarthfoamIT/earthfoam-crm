@@ -45,6 +45,7 @@ export class AdminController {
     return this.admin.softDeleteTeam(Number(id));
   }
 
+  @Roles('SUPER_ADMIN', 'DIVISION_ADMIN', 'MANAGER')
   @Get('teams/:id/members')
   getTeamMembers(@Param('id') id: string) {
     return this.admin.getTeamMembers(Number(id));

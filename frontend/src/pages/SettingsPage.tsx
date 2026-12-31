@@ -22,9 +22,16 @@ export const SettingsPage: React.FC = () => {
   const qc = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'DIVISION_ADMIN';
+  const canViewUsersTeams = isAdmin || user?.role === 'MANAGER';
   const [activeTab, setActiveTab] = useState<'users' | 'email' | 'erp'>(() =>
-    searchParams.get('gmail') ? 'email' : isAdmin ? 'users' : 'email',
+    searchParams.get('gmail') ? 'email' : canViewUsersTeams ? 'users' : 'email',
   );
+
+  useEffect(() => {
+    if (!canViewUsersTeams && activeTab !== 'email') {
+      setActiveTab('email');
+    }
+  }, [canViewUsersTeams, activeTab]);
   const [syncingId, setSyncingId] = useState<number | null>(null);
   const [erpSyncing, setErpSyncing] = useState(false);
   const [erpSyncMsg, setErpSyncMsg] = useState('');
@@ -110,11 +117,13 @@ export const SettingsPage: React.FC = () => {
 
   const { data: users = [], isLoading: usersLoading } = useQuery({
     queryKey: ['crm-users'],
+    enabled: canViewUsersTeams,
     queryFn: async () => (await api.get('/users')).data,
   });
 
   const { data: teams = [] } = useQuery({
     queryKey: ['crm-teams'],
+    enabled: canViewUsersTeams,
     queryFn: async () => (await api.get('/teams')).data,
   });
 
@@ -327,7 +336,9 @@ export const SettingsPage: React.FC = () => {
         <div>
           <h1 className="text-lg font-extrabold text-ink">Settings</h1>
           <p className="text-[11px] text-muted">
-            Manage users, teams, email sync, signatures, and ERP customer sync
+            {canViewUsersTeams
+              ? 'Manage users, teams, email sync, signatures, and ERP customer sync'
+              : 'Manage your connected mailbox and email signature'}
           </p>
         </div>
         {isAdmin && activeTab === 'users' ? (
@@ -358,7 +369,7 @@ export const SettingsPage: React.FC = () => {
       {/* Settings Tabs */}
       <div className="flex items-center gap-1.5 flex-wrap border-b border-border-subtle pb-2">
         {[
-          { id: 'users', label: 'Users & Teams', show: true },
+          { id: 'users', label: 'Users & Teams', show: canViewUsersTeams },
           { id: 'email', label: 'Email & Signature', show: true },
           { id: 'erp', label: 'ERP Sync', show: isAdmin },
         ]
@@ -435,7 +446,7 @@ export const SettingsPage: React.FC = () => {
         </Card>
       ) : null}
 
-      {activeTab === 'users' ? (
+      {activeTab === 'users' && canViewUsersTeams ? (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
         <div className="lg:col-span-2">
           <DataTable
