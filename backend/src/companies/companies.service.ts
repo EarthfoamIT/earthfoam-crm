@@ -1887,28 +1887,106 @@ export class CompaniesService {
     };
   }
 
+  private aiProspectHistoryTableReady = false;
+
+  private async ensureAiProspectHistoryTable() {
+    if (this.aiProspectHistoryTableReady) return;
+    await this.db.execute(`
+      CREATE TABLE IF NOT EXISTS crm_ai_prospect_history (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        erp_company_id INT NOT NULL,
+        user_id INT NOT NULL,
+        company_name VARCHAR(255) NOT NULL,
+        normalized_name VARCHAR(255) NOT NULL,
+        email_domain VARCHAR(255) NULL,
+        status VARCHAR(32) NOT NULL DEFAULT 'SHOWN',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_org_norm (erp_company_id, normalized_name),
+        INDEX idx_org_updated (erp_company_id, updated_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    this.aiProspectHistoryTableReady = true;
+  }
+
+  async dismissAiProspect(
+    user: CrmAuthUser,
+    body: { name: string; email_domain?: string | null },
+  ) {
+    await this.ensureAiProspectHistoryTable();
+    const name = String(body?.name || '').trim();
+    const norm = normalizeCompanyName(name);
+    if (!norm) return { ok: true };
+    const orgId = user.erp_company_id || 3;
+    const dom = body?.email_domain
+      ? String(body.email_domain).trim().toLowerCase().slice(0, 255)
+      : null;
+
+    await this.db.execute(
+      `INSERT INTO crm_ai_prospect_history
+        (erp_company_id, user_id, company_name, normalized_name, email_domain, status)
+       VALUES (?, ?, ?, ?, ?, 'DISMISSED')
+       ON DUPLICATE KEY UPDATE
+        status = 'DISMISSED',
+        user_id = VALUES(user_id),
+        email_domain = COALESCE(VALUES(email_domain), email_domain),
+        updated_at = CURRENT_TIMESTAMP`,
+      [orgId, user.id, name.slice(0, 255), norm.slice(0, 255), dom],
+    );
+    return { ok: true };
+  }
+
+  async clearAiProspectHistory(user: CrmAuthUser) {
+    await this.ensureAiProspectHistoryTable();
+    const orgId = user.erp_company_id || 3;
+    await this.db.execute(`DELETE FROM crm_ai_prospect_history WHERE erp_company_id = ?`, [orgId]);
+    return { cleared: true };
+  }
+
   async searchAiProspects(
     user: CrmAuthUser,
-    body: { prompt: string; country?: string; count?: number; excludeExisting?: boolean },
+    body: {
+      prompt: string;
+      country?: string;
+      count?: number;
+      excludeExisting?: boolean;
+      skipSeen?: boolean;
+      excludeNames?: string[];
+    },
   ) {
+    await this.ensureAiProspectHistoryTable();
     const queryText = String(body?.prompt || '').trim();
     if (!queryText) {
       throw new BadRequestException('Please enter a prospecting prompt.');
     }
+    const orgId = user.erp_company_id || 3;
     const countryFilter = String(body?.country || '').trim();
-    const count = Math.max(3, Math.min(12, Math.floor(Number(body?.count) || 8)));
+    const count = Math.max(1, Math.min(12, Math.floor(Number(body?.count) || 8)));
     const excludeExisting = body?.excludeExisting !== false;
+    const skipSeen = body?.skipSeen !== false;
 
-    const existingRows = await this.db.query<any[]>(
-      `SELECT id, name, normalized_name, email_domains, customer_type, country
-       FROM crm_companies
-       WHERE deleted_at IS NULL AND erp_company_id = ?`,
-      [user.erp_company_id || 3],
-    );
+    const [existingRows, seenRows] = await Promise.all([
+      this.db.query<any[]>(
+        `SELECT id, name, normalized_name, email_domains, customer_type, country
+         FROM crm_companies
+         WHERE deleted_at IS NULL AND erp_company_id = ?`,
+        [orgId],
+      ),
+      skipSeen
+        ? this.db.query<any[]>(
+            `SELECT company_name, normalized_name, email_domain
+             FROM crm_ai_prospect_history
+             WHERE erp_company_id = ?
+             ORDER BY updated_at DESC
+             LIMIT 120`,
+            [orgId],
+          )
+        : Promise.resolve([]),
+    ]);
 
     const byNormName = new Map<string, { id: number; customer_type: string }>();
     const byDomain = new Map<string, { id: number; customer_type: string }>();
-    const excludeNames: string[] = [];
+    const existingExcludeNames: string[] = [];
 
     for (const r of existingRows || []) {
       const info = { id: Number(r.id), customer_type: String(r.customer_type || 'POTENTIAL') };
@@ -1922,18 +2000,41 @@ export class CompaniesService {
         (!countryFilter ||
           String(r.country || '').toLowerCase() === countryFilter.toLowerCase())
       ) {
-        excludeNames.push(String(r.name).trim());
+        existingExcludeNames.push(String(r.name).trim());
       }
     }
 
-    // Fallback to overall existing names if country-filtered exclusion list is small
-    if (excludeExisting && excludeNames.length < 25) {
+    if (excludeExisting && existingExcludeNames.length < 25) {
       for (const r of existingRows || []) {
-        if (r.name && !excludeNames.includes(String(r.name).trim())) {
-          excludeNames.push(String(r.name).trim());
-          if (excludeNames.length >= 80) break;
+        if (r.name && !existingExcludeNames.includes(String(r.name).trim())) {
+          existingExcludeNames.push(String(r.name).trim());
+          if (existingExcludeNames.length >= 60) break;
         }
       }
+    }
+
+    const combinedExcludes: string[] = [];
+    const seenExcludeNorms = new Set<string>();
+    const strictExcludeNorms = new Set<string>();
+
+    const pushExclude = (raw: string, strict: boolean) => {
+      const clean = String(raw || '').trim();
+      const norm = normalizeCompanyName(clean);
+      if (!clean || !norm) return;
+      if (strict) strictExcludeNorms.add(norm);
+      if (seenExcludeNorms.has(norm)) return;
+      seenExcludeNorms.add(norm);
+      combinedExcludes.push(clean);
+    };
+
+    if (Array.isArray(body?.excludeNames)) {
+      for (const n of body.excludeNames) pushExclude(n, true);
+    }
+    if (skipSeen) {
+      for (const s of seenRows || []) pushExclude(s.company_name, true);
+    }
+    if (excludeExisting) {
+      for (const n of existingExcludeNames) pushExclude(n, false);
     }
 
     const prompt = [
@@ -1941,8 +2042,8 @@ export class CompaniesService {
       `Use Google Search to find ${count} real, currently active B2B companies matching this request:`,
       `Query: "${queryText}"`,
       countryFilter ? `Target Country/Region: "${countryFilter}"` : '',
-      excludeExisting && excludeNames.length > 0
-        ? `IMPORTANT: DO NOT include any of these companies already in our CRM (find fresh alternatives instead): ${excludeNames.slice(0, 80).join(', ')}`
+      combinedExcludes.length > 0
+        ? `IMPORTANT: DO NOT include any of these companies (already in CRM or previously shown/dismissed — find completely fresh alternatives instead): ${combinedExcludes.slice(0, 120).join(', ')}`
         : '',
       ``,
       `Rules:`,
@@ -1978,62 +2079,97 @@ export class CompaniesService {
     const { parsed, sources, model } = await this.callGeminiGrounded(prompt);
     const rawProspects: any[] = Array.isArray(parsed?.prospects) ? parsed.prospects : [];
 
-    const prospects = rawProspects.map((p) => {
-      const name = String(p?.name || '').trim();
-      const norm = normalizeCompanyName(name);
-      const rawDom = String(p?.email_domain || '')
-        .trim()
-        .toLowerCase()
-        .replace(/^https?:\/\//, '')
-        .replace(/^www\./, '')
-        .split('/')[0];
-      const existingInfo =
-        (norm && byNormName.get(norm)) || (rawDom && byDomain.get(rawDom)) || null;
+    const prospects = rawProspects
+      .map((p) => {
+        const name = String(p?.name || '').trim();
+        const norm = normalizeCompanyName(name);
+        const rawDom = String(p?.email_domain || '')
+          .trim()
+          .toLowerCase()
+          .replace(/^https?:\/\//, '')
+          .replace(/^www\./, '')
+          .split('/')[0];
+        const existingInfo =
+          (norm && byNormName.get(norm)) || (rawDom && byDomain.get(rawDom)) || null;
 
-      const score = Math.max(0, Math.min(100, Math.round(Number(p?.icp_score) || 0)));
-      const rawTier = String(p?.icp_tier || '').toUpperCase();
-      const icpTier =
-        rawTier === 'HIGH' || rawTier === 'MEDIUM' || rawTier === 'LOW'
-          ? rawTier
-          : score >= 75
-            ? 'HIGH'
-            : score >= 45
-              ? 'MEDIUM'
-              : 'LOW';
+        const score = Math.max(0, Math.min(100, Math.round(Number(p?.icp_score) || 0)));
+        const rawTier = String(p?.icp_tier || '').toUpperCase();
+        const icpTier =
+          rawTier === 'HIGH' || rawTier === 'MEDIUM' || rawTier === 'LOW'
+            ? rawTier
+            : score >= 75
+              ? 'HIGH'
+              : score >= 45
+                ? 'MEDIUM'
+                : 'LOW';
 
-      const websiteStr = p?.website ? String(p.website).trim() : null;
-      const sourceUrl = p?.source_url ? String(p.source_url).trim() : websiteStr;
-      const sourceTitle = p?.source_title
-        ? String(p.source_title).trim()
-        : rawDom || name || 'Official Website';
+        const websiteStr = p?.website ? String(p.website).trim() : null;
+        const sourceUrl = p?.source_url ? String(p.source_url).trim() : websiteStr;
+        const sourceTitle = p?.source_title
+          ? String(p.source_title).trim()
+          : rawDom || name || 'Official Website';
 
-      return {
-        name,
-        website: websiteStr,
-        email_domain: rawDom || null,
-        country: p?.country ? String(p.country).trim() : countryFilter || null,
-        city: p?.city ? String(p.city).trim() : null,
-        business_type: String(p?.business_type || 'B2B Prospect'),
-        icp_score: score,
-        icp_tier: icpTier,
-        summary: String(p?.summary || ''),
-        why_good_fit: String(p?.why_good_fit || ''),
-        recommended_products: Array.isArray(p?.recommended_products)
-          ? p.recommended_products.slice(0, 4)
-          : [],
-        public_email: p?.public_email ? String(p.public_email).trim() : null,
-        source_title: sourceTitle,
-        source_url: sourceUrl,
-        suggested_outreach: String(p?.suggested_outreach || ''),
-        already_in_crm: Boolean(existingInfo),
-        existing_company_id: existingInfo?.id || null,
-        existing_customer_type: existingInfo?.customer_type || null,
-      };
-    });
+        return {
+          name,
+          norm,
+          website: websiteStr,
+          email_domain: rawDom || null,
+          country: p?.country ? String(p.country).trim() : countryFilter || null,
+          city: p?.city ? String(p.city).trim() : null,
+          business_type: String(p?.business_type || 'B2B Prospect'),
+          icp_score: score,
+          icp_tier: icpTier,
+          summary: String(p?.summary || ''),
+          why_good_fit: String(p?.why_good_fit || ''),
+          recommended_products: Array.isArray(p?.recommended_products)
+            ? p.recommended_products.slice(0, 4)
+            : [],
+          public_email: p?.public_email ? String(p.public_email).trim() : null,
+          source_title: sourceTitle,
+          source_url: sourceUrl,
+          suggested_outreach: String(p?.suggested_outreach || ''),
+          already_in_crm: Boolean(existingInfo),
+          existing_company_id: existingInfo?.id || null,
+          existing_customer_type: existingInfo?.customer_type || null,
+        };
+      })
+      .filter((p) => p.name && !strictExcludeNorms.has(p.norm))
+      .map(({ norm: _norm, ...rest }) => rest);
+
+    // Record surfaced prospects so future searches / "Find Fresh Batch" can skip them
+    for (const p of prospects) {
+      const norm = normalizeCompanyName(p.name);
+      if (!norm) continue;
+      await this.db
+        .execute(
+          `INSERT INTO crm_ai_prospect_history
+            (erp_company_id, user_id, company_name, normalized_name, email_domain, status)
+           VALUES (?, ?, ?, ?, ?, 'SHOWN')
+           ON DUPLICATE KEY UPDATE
+            email_domain = COALESCE(VALUES(email_domain), email_domain),
+            updated_at = CURRENT_TIMESTAMP`,
+          [
+            orgId,
+            user.id,
+            p.name.slice(0, 255),
+            norm.slice(0, 255),
+            p.email_domain ? p.email_domain.slice(0, 255) : null,
+          ],
+        )
+        .catch(() => {});
+    }
+
+    const histCountRows = await this.db
+      .query<any[]>(
+        `SELECT COUNT(*) AS cnt FROM crm_ai_prospect_history WHERE erp_company_id = ?`,
+        [orgId],
+      )
+      .catch(() => []);
 
     return {
       search_summary: String(parsed?.search_summary || `Found ${prospects.length} prospects.`),
       count: prospects.length,
+      seen_history_count: Number(histCountRows?.[0]?.cnt || 0),
       model,
       sources,
       prospects,

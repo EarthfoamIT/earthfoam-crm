@@ -108,6 +108,11 @@ export const AiProspectingPage: React.FC = () => {
   const [country, setCountry] = useState('');
   const [count, setCount] = useState<number>(8);
   const [excludeExisting, setExcludeExisting] = useState(true);
+  const [skipSeen, setSkipSeen] = useState(true);
+  const [seenHistoryCount, setSeenHistoryCount] = useState<number>(0);
+  const [clearingHistory, setClearingHistory] = useState(false);
+  const [replacingIdx, setReplacingIdx] = useState<Record<number, boolean>>({});
+  const [sessionExcludedNames, setSessionExcludedNames] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchSummary, setSearchSummary] = useState<string | null>(null);
@@ -135,10 +140,15 @@ export const AiProspectingPage: React.FC = () => {
   const [deepDiveError, setDeepDiveError] = useState<string | null>(null);
   const [deepDiveCache, setDeepDiveCache] = useState<Record<string, DeepDiveResult>>({});
 
-  const runSearch = async (overridePrompt?: string) => {
+  const runSearch = async (overridePrompt?: string, freshBatch = false) => {
     const q = (overridePrompt !== undefined ? overridePrompt : prompt).trim();
     if (!q) return;
     if (overridePrompt !== undefined) setPrompt(overridePrompt);
+
+    const currentNames = freshBatch ? prospects.map((p) => p.name).filter(Boolean) : [];
+    const excludeNames = freshBatch
+      ? Array.from(new Set([...sessionExcludedNames, ...currentNames]))
+      : [];
 
     setLoading(true);
     setError(null);
@@ -155,10 +165,16 @@ export const AiProspectingPage: React.FC = () => {
         country: country.trim() || undefined,
         count,
         excludeExisting,
+        skipSeen: freshBatch ? true : skipSeen,
+        excludeNames: excludeNames.length > 0 ? excludeNames : undefined,
       });
       setSearchSummary(res.data?.search_summary || null);
       setProspects(res.data?.prospects || []);
       setSources(res.data?.sources || []);
+      setSeenHistoryCount(Number(res.data?.seen_history_count || 0));
+      if (freshBatch) {
+        setSessionExcludedNames(excludeNames);
+      }
     } catch (err: any) {
       setError(
         err?.response?.data?.message ||
@@ -166,6 +182,71 @@ export const AiProspectingPage: React.FC = () => {
       );
     } finally {
       setLoading(false);
+    }
+  };
+
+  const replaceProspect = async (idx: number, p: AiProspect) => {
+    const q = prompt.trim();
+    if (!q || replacingIdx[idx] || loading) return;
+
+    setReplacingIdx((prev) => ({ ...prev, [idx]: true }));
+    setError(null);
+
+    try {
+      await api
+        .post('/companies/ai-prospects/dismiss', {
+          name: p.name,
+          email_domain: p.email_domain,
+        })
+        .catch(() => {});
+
+      const excludeNames = Array.from(
+        new Set([...sessionExcludedNames, ...prospects.map((item) => item.name).filter(Boolean), p.name]),
+      );
+
+      const res = await api.post('/companies/ai-prospects/search', {
+        prompt: q,
+        country: country.trim() || undefined,
+        count: 1,
+        excludeExisting,
+        skipSeen: true,
+        excludeNames,
+      });
+
+      const replacement = Array.isArray(res.data?.prospects) ? res.data.prospects[0] : null;
+      setSeenHistoryCount(Number(res.data?.seen_history_count || seenHistoryCount));
+      setSessionExcludedNames(excludeNames);
+
+      if (replacement) {
+        setProspects((prev) => prev.map((item, i) => (i === idx ? replacement : item)));
+      } else {
+        setProspects((prev) => prev.filter((_, i) => i !== idx));
+        setError('No additional unique prospect found for that slot — try broadening your prompt.');
+      }
+    } catch (err: any) {
+      setError(
+        err?.response?.data?.message || 'Failed to replace prospect. Please try again.',
+      );
+    } finally {
+      setReplacingIdx((prev) => {
+        const next = { ...prev };
+        delete next[idx];
+        return next;
+      });
+    }
+  };
+
+  const handleClearHistory = async () => {
+    if (clearingHistory) return;
+    setClearingHistory(true);
+    try {
+      await api.delete('/companies/ai-prospects/history');
+      setSeenHistoryCount(0);
+      setSessionExcludedNames([]);
+    } catch {
+      setError('Failed to clear remembered prospect history.');
+    } finally {
+      setClearingHistory(false);
     }
   };
 
@@ -443,15 +524,41 @@ export const AiProspectingPage: React.FC = () => {
               ))}
             </div>
 
-            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-body cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={excludeExisting}
-                onChange={(e) => setExcludeExisting(e.target.checked)}
-                className="rounded border-border"
-              />
-              Exclude existing CRM customers &amp; prospects
-            </label>
+            <div className="flex items-center gap-4 flex-wrap">
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-body cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={excludeExisting}
+                  onChange={(e) => setExcludeExisting(e.target.checked)}
+                  className="rounded border-border"
+                />
+                Exclude existing CRM customers &amp; prospects
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-body cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={skipSeen}
+                  onChange={(e) => setSkipSeen(e.target.checked)}
+                  className="rounded border-border"
+                />
+                Skip previously shown leads
+              </label>
+
+              {seenHistoryCount > 0 ? (
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
+                  <span>({seenHistoryCount} remembered)</span>
+                  <button
+                    type="button"
+                    disabled={clearingHistory}
+                    onClick={handleClearHistory}
+                    className="font-semibold text-brand-text hover:underline disabled:opacity-50"
+                  >
+                    {clearingHistory ? 'Clearing...' : 'Clear history'}
+                  </button>
+                </span>
+              ) : null}
+            </div>
           </div>
         </form>
 
@@ -497,6 +604,16 @@ export const AiProspectingPage: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
+                <Button
+                  variant="outlined"
+                  size="sm"
+                  onClick={() => runSearch(undefined, true)}
+                  disabled={loading || !prompt.trim()}
+                  title="Skip all currently shown and previously seen leads and generate a fresh batch"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                  Find Fresh Batch
+                </Button>
                 {canEditCompanies && selectedIndices.length > 0 ? (
                   <Button
                     variant="primary"
@@ -685,6 +802,19 @@ export const AiProspectingPage: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={Boolean(replacingIdx[idx]) || loading}
+                        onClick={() => replaceProspect(idx, p)}
+                        title="Dismiss this lead and fetch a fresh replacement"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${replacingIdx[idx] ? 'animate-spin' : ''}`}
+                        />
+                        {replacingIdx[idx] ? 'Replacing...' : 'Replace'}
+                      </Button>
+
                       <Button
                         variant="outlined"
                         size="sm"

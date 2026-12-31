@@ -97,9 +97,32 @@ export class CompaniesController {
   @Post('ai-prospects/search')
   searchAiProspects(
     @CurrentUser() user: CrmAuthUser,
-    @Body() body: { prompt: string; country?: string; count?: number; excludeExisting?: boolean },
+    @Body()
+    body: {
+      prompt: string;
+      country?: string;
+      count?: number;
+      excludeExisting?: boolean;
+      skipSeen?: boolean;
+      excludeNames?: string[];
+    },
   ) {
     return this.companies.searchAiProspects(user, body);
+  }
+
+  @RequirePermission('companies', 'VIEW')
+  @Post('ai-prospects/dismiss')
+  dismissAiProspect(
+    @CurrentUser() user: CrmAuthUser,
+    @Body() body: { name: string; email_domain?: string | null },
+  ) {
+    return this.companies.dismissAiProspect(user, body);
+  }
+
+  @RequirePermission('companies', 'VIEW')
+  @Delete('ai-prospects/history')
+  clearAiProspectHistory(@CurrentUser() user: CrmAuthUser) {
+    return this.companies.clearAiProspectHistory(user);
   }
 
   @RequirePermission('companies', 'VIEW')
