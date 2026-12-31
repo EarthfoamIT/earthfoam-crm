@@ -278,21 +278,33 @@ export const DashboardPage: React.FC = () => {
                   : cList.length <= 2
                     ? cList.join(', ')
                     : `${cList.slice(0, 2).join(', ')} +${cList.length - 2}`;
+              const [, mStr, dStr] = String(ev.event_date || '').split('-');
+              const monthShort = MONTH_NAMES[Number(mStr) - 1]?.toUpperCase() || mStr;
               return (
                 <div
                   key={ev.event_key}
-                  className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2"
+                  className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2.5"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-bold text-ink truncate">{ev.title}</span>
-                      <StatusChip
-                        label={ev.days_until <= 0 ? 'Today' : `In ${ev.days_until}d`}
-                        tone={ev.days_until <= 7 ? 'brand' : 'neutral'}
-                      />
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-10 h-10 rounded-lg bg-white border border-border-subtle flex flex-col items-center justify-center shrink-0">
+                      <span className="text-[9px] font-extrabold tracking-wider text-brand-text uppercase leading-none">
+                        {monthShort}
+                      </span>
+                      <span className="text-xs font-extrabold text-ink leading-tight">
+                        {dStr}
+                      </span>
                     </div>
-                    <div className="text-[11px] text-muted truncate mt-0.5" title={cList.join(', ')}>
-                      {countryText} · {ev.account_count} account(s)
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-ink truncate">{ev.title}</span>
+                        <StatusChip
+                          label={ev.days_until <= 0 ? 'Today' : `In ${ev.days_until}d`}
+                          tone={ev.days_until <= 7 ? 'brand' : 'neutral'}
+                        />
+                      </div>
+                      <div className="text-[11px] text-muted truncate mt-0.5" title={cList.join(', ')}>
+                        {formatDate(ev.event_date)} · {countryText} · {ev.account_count} account(s)
+                      </div>
                     </div>
                   </div>
                   <button

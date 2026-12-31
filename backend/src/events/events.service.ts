@@ -59,10 +59,10 @@ function canonicalEventKey(title: string): string {
   if (/\b(international\s+)?(workers|labour|labor)\s+day\b|\bmay\s+day\b|\btag\s+der\s+arbeit\b|\bfete\s+du\s+travail\b/.test(clean)) {
     return 'workers-day';
   }
-  if (/\beid\s*(al|ul)?[\s-]*fitr\b|\bhari\s+raya\s+(puasa|aidilfitri)\b|\blebaran\b|\bramazan\s+bayrami\b/.test(clean)) {
+  if (/\b(eid|id)[\s-]*(al|ul)?[\s-]*(fitr)\b|\bhari\s+raya\s+(puasa|aidilfitri)\b|\blebaran\b|\bramazan\s+bayrami\b/.test(clean)) {
     return 'eid-al-fitr';
   }
-  if (/\beid\s*(al|ul)?[\s-]*adha\b|\bhari\s+raya\s+haji\b|\bkurban\s+bayrami\b/.test(clean)) {
+  if (/\b(eid|id)[\s-]*(al|ul)?[\s-]*(adha|alha)\b|\bhari\s+raya\s+haji\b|\bkurban\s+bayrami\b/.test(clean)) {
     return 'eid-al-adha';
   }
   if (/\bdiwali\b|\bdeepavali\b/.test(clean)) {
@@ -134,8 +134,11 @@ const GREETING_PATTERNS = [
   /australia day/i,
   /republic day/i,
   /diwali|deepavali/i,
-  /eid/i,
+  /\b(eid|id)[\s-]*(al|ul)?[\s-]*(fitr|adha|alha)\b/i,
   /ramadan|ramazan/i,
+  /milad|mawlid/i,
+  /thai\s+pongal/i,
+  /mahasivarathri|maha\s+shivaratri/i,
   /thanksgiving/i,
   /easter/i,
   /vesak/i,
@@ -271,6 +274,9 @@ export class EventsService {
     if (type !== 'public' && type !== 'bank') {
       return null;
     }
+    if (/^\s*day\s+(before|after|following)\b/i.test(name)) {
+      return 'OFFICE_CLOSED';
+    }
     for (const re of GREETING_PATTERNS) {
       if (re.test(name)) return 'GREETING';
     }
@@ -314,7 +320,7 @@ export class EventsService {
     }> = [];
 
     try {
-      const countryHd = new Holidays(iso);
+      const countryHd = new Holidays(iso, { languages: 'en' } as any);
       for (const yr of years) {
         const list = countryHd.getHolidays(yr) || [];
         for (const h of list) {
