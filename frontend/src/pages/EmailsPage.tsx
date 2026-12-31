@@ -14,6 +14,7 @@ import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Button, Card, SearchSelect, Skeleton, StatusChip } from '@/components/ui';
 import { EmailMessageCard } from '@/components/EmailMessageCard';
+import { EmailAiSummary } from '@/components/EmailAiSummary';
 import { formatDate } from '@/lib/date';
 import { normalizeThreadSubject, splitQuotedReply } from '@/lib/emailFormat';
 
@@ -377,6 +378,14 @@ export const EmailsPage: React.FC = () => {
                     <ArrowUpRight className="w-3.5 h-3.5" />
                   </Button>
                 </div>
+              </div>
+
+              <div className="px-3 sm:px-4 py-2.5 border-b border-border-subtle bg-white shrink-0">
+                <EmailAiSummary
+                  companyId={activeThread.companyId}
+                  companyName={activeThread.companyName}
+                  compact
+                />
               </div>
 
               <div className="p-4 space-y-2.5 overflow-y-auto flex-1">

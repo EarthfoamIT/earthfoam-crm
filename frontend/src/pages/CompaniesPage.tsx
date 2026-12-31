@@ -37,6 +37,7 @@ import {
 } from '@/components/ui';
 import type { HeaderFilterValue } from '@/components/ui/DataTable';
 import { EmailMessageCard } from '@/components/EmailMessageCard';
+import { EmailAiSummary } from '@/components/EmailAiSummary';
 import { formatDate, formatDateTime } from '@/lib/date';
 import { normalizeThreadSubject } from '@/lib/emailFormat';
 
@@ -1133,6 +1134,14 @@ export const CompaniesPage: React.FC = () => {
                     Attachments
                   </label>
                 </div>
+
+                {/* Gemini AI Email Summarizer */}
+                <EmailAiSummary
+                  companyId={detail.company.id}
+                  companyName={detail.company.name}
+                  totalEmails={detail.emails?.length || 0}
+                  compact
+                />
 
                 {/* Pinned Key Pricing / Spec Emails */}
                 {pinnedEmails.length > 0 ? (

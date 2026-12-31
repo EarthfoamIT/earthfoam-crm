@@ -105,6 +105,16 @@ export class CompaniesController {
     return this.companies.getErpSamples(user, Number(id));
   }
 
+  @RequirePermission('companies', 'VIEW')
+  @Post(':id/emails/summarize')
+  summarizeEmails(
+    @CurrentUser() user: CrmAuthUser,
+    @Param('id') id: string,
+    @Body() body: { count?: number },
+  ) {
+    return this.companies.summarizeCompanyEmails(user, Number(id), body?.count);
+  }
+
   @RequirePermission('companies', 'EDIT')
   @Post()
   create(@CurrentUser() user: CrmAuthUser, @Body() body: any) {

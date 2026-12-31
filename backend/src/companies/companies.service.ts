@@ -34,6 +34,38 @@ function hmacSha256(key: Buffer | string, data: string): Buffer {
   return crypto.createHmac('sha256', key).update(data).digest();
 }
 
+function cleanEmailBodyForAi(raw: string, maxChars = 2200): string {
+  if (!raw) return '';
+  let text = String(raw).replace(/\r\n/g, '\n');
+
+  // Strip common quoted reply headers and everything after them
+  const quoteMarkers = [
+    /\nOn .+wrote:\s*\n/i,
+    /\n-{2,}\s*Original Message\s*-{2,}/i,
+    /\nFrom:\s.+\nSent:\s.+\nTo:\s.+/i,
+    /\n_{5,}\s*\nFrom:\s.+/i,
+  ];
+  for (const marker of quoteMarkers) {
+    const idx = text.search(marker);
+    if (idx > 0) {
+      text = text.slice(0, idx);
+    }
+  }
+
+  // Drop '>' quoted lines and collapse excessive whitespace
+  text = text
+    .split('\n')
+    .filter((line) => !line.trimStart().startsWith('>'))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  if (text.length > maxChars) {
+    text = `${text.slice(0, maxChars).trimEnd()}... [truncated]`;
+  }
+  return text;
+}
+
 @Injectable()
 export class CompaniesService {
   constructor(
@@ -1308,5 +1340,191 @@ export class CompaniesService {
     }
 
     return { ok: true, action, crmCompanyId, customer_type: targetType };
+  }
+
+  async summarizeCompanyEmails(
+    user: CrmAuthUser,
+    companyId: number,
+    rawCount?: number,
+  ) {
+    if (!Number.isFinite(companyId) || companyId <= 0) {
+      throw new BadRequestException('Invalid company ID.');
+    }
+
+    const vis = buildCompanyVisibilityWhere(user, 'c', null);
+    const compRows = await this.db.query<any[]>(
+      `SELECT c.id, c.name, c.country, c.customer_type
+       FROM crm_companies c
+       WHERE c.id = ? AND ${vis.sql}
+       LIMIT 1`,
+      [companyId, ...vis.params],
+    );
+    const company = compRows?.[0];
+    if (!company) {
+      throw new NotFoundException('Company not found or access denied.');
+    }
+
+    const count = Math.max(1, Math.min(50, Math.floor(Number(rawCount) || 5)));
+
+    const recentEmails = await this.db.query<any[]>(
+      `SELECT
+         e.id,
+         e.direction,
+         e.from_email,
+         e.to_emails,
+         e.subject,
+         e.body_text,
+         e.snippet,
+         e.sent_at,
+         u.full_name AS rep_name,
+         ct.full_name AS contact_name
+       FROM crm_emails e
+       LEFT JOIN crm_mail_accounts ma ON ma.id = e.mail_account_id
+       LEFT JOIN crm_users u ON u.id = ma.user_id
+       LEFT JOIN crm_contacts ct ON ct.id = e.contact_id
+       WHERE e.company_id = ?
+       ORDER BY e.sent_at DESC
+       LIMIT ${count}`,
+      [companyId],
+    );
+
+    if (!recentEmails || recentEmails.length === 0) {
+      return {
+        company_id: companyId,
+        company_name: company.name,
+        emails_analyzed: 0,
+        inbound_count: 0,
+        outbound_count: 0,
+        date_range: null,
+        summary: null,
+        message: 'No synced emails found for this customer yet.',
+      };
+    }
+
+    const chronological = [...recentEmails].reverse();
+    const inboundCount = chronological.filter((e) => e.direction === 'INBOUND').length;
+    const outboundCount = chronological.filter((e) => e.direction === 'OUTBOUND').length;
+
+    const apiKey =
+      this.config.get<string>('GEMINI_API_KEY') || process.env.GEMINI_API_KEY || '';
+    if (!apiKey.trim()) {
+      throw new BadRequestException('Gemini API key is not configured on the server.');
+    }
+    const model =
+      this.config.get<string>('GEMINI_MODEL') ||
+      process.env.GEMINI_MODEL ||
+      'gemini-3.5-flash-lite';
+
+    const emailTranscript = chronological
+      .map((e, idx) => {
+        const dirLabel = e.direction === 'INBOUND' ? 'CUSTOMER -> EARTHFOAM' : 'EARTHFOAM -> CUSTOMER';
+        const sender =
+          e.direction === 'INBOUND'
+            ? e.contact_name || e.from_email || 'Customer'
+            : e.rep_name || e.from_email || 'Earthfoam Rep';
+        const dateStr = e.sent_at ? new Date(e.sent_at).toISOString().slice(0, 16).replace('T', ' ') : 'Unknown date';
+        const body = cleanEmailBodyForAi(e.body_text || e.snippet || '');
+        return [
+          `--- Email ${idx + 1} (${dirLabel}) ---`,
+          `Date: ${dateStr}`,
+          `From: ${sender} <${e.from_email || ''}>`,
+          `Subject: ${e.subject || '(No Subject)'}`,
+          `Content:\n${body || '(Empty body)'}`,
+        ].join('\n');
+      })
+      .join('\n\n');
+
+    const prompt = [
+      `You are a B2B export sales assistant for Earthfoam (natural latex foam & bedding manufacturer).`,
+      `Analyze the last ${chronological.length} email(s) with customer "${company.name}" (${company.country || 'Unknown country'}, Type: ${company.customer_type}).`,
+      `Summary stats: ${inboundCount} inbound (from customer), ${outboundCount} outbound (from Earthfoam).`,
+      ``,
+      `Return ONLY valid JSON matching this exact schema:`,
+      `{`,
+      `  "overview": "2-3 sentence executive summary of what was discussed across these emails.",`,
+      `  "key_points": ["3 to 6 concise, specific bullets covering pricing, specs, quantities, samples, shipping, timelines, or questions/objections."],`,
+      `  "reply_status": {`,
+      `    "has_customer_reply": boolean,`,
+      `    "last_sender": "CUSTOMER" | "EARTHFOAM",`,
+      `    "status_label": "Customer Replied — Action Needed" | "Awaiting Customer Reply" | "Active Two-Way Discussion" | "No Customer Reply Yet",`,
+      `    "detail": "1 concise sentence explaining who sent the last email and whether the customer responded to Earthfoam."`,
+      `  },`,
+      `  "sentiment": {`,
+      `    "label": "POSITIVE" | "NEUTRAL" | "CAUTIOUS" | "NEGATIVE",`,
+      `    "reason": "1 concise sentence explaining the customer's tone, engagement, or buying intent."`,
+      `  },`,
+      `  "next_steps": ["2 to 4 concrete follow-up actions for the sales rep."],`,
+      `  "followup_draft": "Short, natural, professional follow-up email body (no subject line) tailored to the latest context."`,
+      `}`,
+      ``,
+      `EMAILS (oldest to newest):`,
+      emailTranscript,
+    ].join('\n');
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model,
+    )}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+
+    let rawText = '';
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: 'application/json',
+          },
+        }),
+      });
+
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => '');
+        console.error('[Gemini Summarize] HTTP error:', resp.status, errBody.slice(0, 400));
+        throw new BadRequestException(
+          `Gemini AI request failed (${resp.status}). Please try again.`,
+        );
+      }
+
+      const payload: any = await resp.json();
+      rawText =
+        payload?.candidates?.[0]?.content?.parts
+          ?.map((p: any) => p?.text || '')
+          .join('')
+          .trim() || '';
+    } catch (err: any) {
+      if (err instanceof BadRequestException) throw err;
+      console.error('[Gemini Summarize] Fetch error:', err?.message || err);
+      throw new BadRequestException('Failed to reach Gemini AI service. Please try again.');
+    }
+
+    const cleanedJson = rawText
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    let parsed: any;
+    try {
+      parsed = JSON.parse(cleanedJson);
+    } catch {
+      console.error('[Gemini Summarize] Invalid JSON response:', cleanedJson.slice(0, 300));
+      throw new BadRequestException('Gemini AI returned an unexpected response format. Please try again.');
+    }
+
+    return {
+      company_id: companyId,
+      company_name: company.name,
+      emails_analyzed: chronological.length,
+      inbound_count: inboundCount,
+      outbound_count: outboundCount,
+      date_range: {
+        from: chronological[0].sent_at,
+        to: chronological[chronological.length - 1].sent_at,
+      },
+      model,
+      summary: parsed,
+    };
   }
 }
