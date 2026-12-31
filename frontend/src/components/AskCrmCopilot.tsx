@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Building2,
+  CalendarDays,
   Check,
   CheckSquare,
   Copy,
@@ -45,7 +46,7 @@ interface CopilotCallout {
 }
 
 interface CopilotRecord {
-  type: 'COMPANY' | 'OPPORTUNITY' | 'EMAIL' | 'TASK';
+  type: 'COMPANY' | 'OPPORTUNITY' | 'EMAIL' | 'TASK' | 'EVENT';
   id: number | null;
   company_id: number | null;
   title: string;
@@ -92,6 +93,8 @@ function recordIcon(type: CopilotRecord['type']) {
       return <Kanban className="w-3.5 h-3.5 text-brand-text shrink-0" />;
     case 'TASK':
       return <CheckSquare className="w-3.5 h-3.5 text-brand-text shrink-0" />;
+    case 'EVENT':
+      return <CalendarDays className="w-3.5 h-3.5 text-brand-text shrink-0" />;
     default:
       return <Building2 className="w-3.5 h-3.5 text-brand-text shrink-0" />;
   }

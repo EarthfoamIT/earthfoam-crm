@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { DbService } from '../db/db.service';
+import { EventsService } from '../events/events.service';
 import {
   CrmAuthUser,
   buildCompanyVisibilityWhere,
@@ -13,7 +14,10 @@ import {
 export class AdminService {
   private aiBriefTableReady = false;
 
-  constructor(private readonly db: DbService) {}
+  constructor(
+    private readonly db: DbService,
+    private readonly eventsService: EventsService,
+  ) {}
 
   getCountries() {
     return this.db.query(`SELECT * FROM crm_countries ORDER BY region ASC, country ASC`);
@@ -1423,6 +1427,37 @@ ${JSON.stringify(metrics)}`;
         return { tool, count: rows.length, rows };
       }
 
+      case 'upcoming_events': {
+        const days = Math.min(Math.max(Number(filters?.days) || 60, 7), 365);
+        const query: Record<string, string> = { days: String(days) };
+        if (division) query.division = String(division);
+        if (filters?.country) query.country = String(filters.country).trim();
+        if (
+          ['INTERNATIONAL', 'GREETING', 'TRADE_SHOW', 'OFFICE_CLOSED'].includes(
+            String(filters?.category || '').toUpperCase(),
+          )
+        ) {
+          query.category = String(filters.category).toUpperCase();
+        }
+        const res = await this.eventsService.listEvents(user, query);
+        const allEvents = Array.isArray(res?.events) ? res.events : [];
+        return {
+          tool,
+          total: allEvents.length,
+          rows: allEvents.slice(0, limit).map((e: any) => ({
+            id: e.id,
+            title: e.title,
+            event_date: e.event_date,
+            days_until: e.days_until,
+            category: e.category,
+            country: e.country,
+            countries: e.countries,
+            account_count: e.account_count,
+            suggested_subject: e.suggested_subject,
+          })),
+        };
+      }
+
       case 'pipeline_summary':
       default: {
         const summary = await this.getDashboardSummary(user, division);
@@ -1470,9 +1505,17 @@ Available tools and their optional filters:
 5. "tasks": { "overdue_only": boolean, "assigned_to_me": boolean, "limit": number }
 6. "email_search": { "keyword": string, "company_name": string, "limit": number }
 7. "pipeline_summary": {}
+8. "upcoming_events": { "days": number, "country": string, "category": "INTERNATIONAL"|"GREETING"|"TRADE_SHOW"|"OFFICE_CLOSED", "limit": number } (use category="INTERNATIONAL" when asked about global/international events; omit category for all upcoming country & global holidays/events)
+
+Honesty rule:
+- If the user asks about data that is NOT covered by these 8 CRM tools (for example: ERP production, inventory, shipments, invoices, HR, payroll, weather, or anything outside these CRM tools), return:
+  { "unsupported": true, "unsupported_topic": "short description of what they asked", "queries": [] }
+- Never pick "pipeline_summary" for unrelated questions.
 
 Return JSON ONLY:
 {
+  "unsupported": false,
+  "unsupported_topic": null,
   "queries": [
     { "tool": "tool_name", "filters": {} }
   ]
@@ -1480,10 +1523,11 @@ Return JSON ONLY:
 
 ${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}User question: ${question}`;
 
-    const plan = await this.callGeminiJson<{ queries?: Array<{ tool: string; filters?: Record<string, any> }> }>(
-      plannerPrompt,
-      0.1,
-    );
+    const plan = await this.callGeminiJson<{
+      unsupported?: boolean;
+      unsupported_topic?: string | null;
+      queries?: Array<{ tool: string; filters?: Record<string, any> }>;
+    }>(plannerPrompt, 0.1);
 
     const allowedTools = new Set([
       'companies',
@@ -1493,14 +1537,41 @@ ${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}User question:
       'tasks',
       'email_search',
       'pipeline_summary',
+      'upcoming_events',
     ]);
 
     const plannedQueries = (Array.isArray(plan?.queries) ? plan.queries : [])
       .filter((q) => q && allowedTools.has(String(q.tool)))
       .slice(0, 3);
 
-    const effectiveQueries =
-      plannedQueries.length > 0 ? plannedQueries : [{ tool: 'pipeline_summary', filters: {} }];
+    if (plan?.unsupported === true || plannedQueries.length === 0) {
+      const topic = String(plan?.unsupported_topic || '').trim();
+      return {
+        answer: topic
+          ? `I don't have access to information about ${topic} yet — that data is not fed into CRM AI.`
+          : `I don't have access to that information yet — that data is not fed into CRM AI.`,
+        headline: `I don't have access to that information yet.`,
+        kpis: [],
+        chart: null,
+        bullets: [],
+        callout: {
+          title: 'Not Connected to CRM AI Yet',
+          text: topic
+            ? `Data for "${topic}" is not fed into CRM AI yet. I can currently answer questions about companies, pipeline deals, customer emails, follow-up tasks, and upcoming events & holidays.`
+            : `That information is not fed into CRM AI yet. I can currently answer questions about companies, pipeline deals, customer emails, follow-up tasks, and upcoming events & holidays.`,
+          tone: 'info',
+        },
+        records: [],
+        follow_ups: [
+          'What are upcoming global events & holidays?',
+          'Which customers have unanswered emails?',
+          'Summarize pipeline health by region',
+        ],
+        tools_used: [],
+      };
+    }
+
+    const effectiveQueries = plannedQueries;
 
     const toolResults = await Promise.all(
       effectiveQueries.map((q) =>
@@ -1547,7 +1618,8 @@ Rules:
 - Include 2-4 "kpis" whenever numeric totals/counts exist. "tone" must be one of: "brand", "success", "warning", "danger", "neutral".
 - Include "chart" whenever comparing regions, countries, close months, or stages (up to 6 items). "value" must be numeric for bar sizing; "display_value" is formatted cleanly (e.g. "$500K" or "334"). Set "chart": null when not comparing categories.
 - Include "callout" ("tone": "info" | "warning" | "success") only when there is a notable gap, risk, or win; otherwise null.
-- Include up to 8 most relevant "records" with exact numeric "id" and "company_id" from the retrieved data ("type": "COMPANY" | "OPPORTUNITY" | "EMAIL" | "TASK").
+- Include up to 8 most relevant "records" with exact numeric "id" and "company_id" from the retrieved data ("type": "COMPANY" | "OPPORTUNITY" | "EMAIL" | "TASK" | "EVENT").
+- If a valid CRM tool returned 0 rows, state plainly that no matching items were found in that date range/filter without inventing numbers or claiming the CRM lacks the feature.
 
 ${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}User question: ${question}
 
@@ -1617,7 +1689,7 @@ ${JSON.stringify(toolResults)}`;
 
     const rawRecords = Array.isArray(synthesized?.records) ? synthesized.records.slice(0, 8) : [];
     const records = rawRecords.map((r: any) => {
-      const type = ['COMPANY', 'OPPORTUNITY', 'EMAIL', 'TASK'].includes(
+      const type = ['COMPANY', 'OPPORTUNITY', 'EMAIL', 'TASK', 'EVENT'].includes(
         String(r?.type || '').toUpperCase(),
       )
         ? String(r.type).toUpperCase()
@@ -1632,6 +1704,8 @@ ${JSON.stringify(toolResults)}`;
         route = '/tasks';
       } else if (type === 'OPPORTUNITY') {
         route = '/opportunities';
+      } else if (type === 'EVENT') {
+        route = '/events';
       } else {
         route = companyId ? `/companies?open=${companyId}` : '/companies';
       }
