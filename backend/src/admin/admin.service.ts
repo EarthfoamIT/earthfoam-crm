@@ -1078,4 +1078,506 @@ ${JSON.stringify(metrics)}`;
       brief,
     };
   }
+
+  private async callGeminiJson<T>(prompt: string, temperature = 0.2): Promise<T> {
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      throw new BadRequestException('Gemini API key is not configured on the server.');
+    }
+    const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model,
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new BadRequestException(
+        `Gemini API request failed (${res.status}): ${errText.slice(0, 200)}`,
+      );
+    }
+
+    const json = (await res.json()) as any;
+    const rawText: string =
+      json?.candidates?.[0]?.content?.parts
+        ?.map((p: any) => p?.text || '')
+        .join('')
+        .trim() || '';
+
+    const cleaned = rawText
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+
+    const parsed = this.safeJsonParse<T | null>(cleaned, null);
+    if (!parsed || typeof parsed !== 'object') {
+      throw new BadRequestException('AI returned an unexpected format. Please try again.');
+    }
+    return parsed;
+  }
+
+  private async runCopilotTool(
+    user: CrmAuthUser,
+    tool: string,
+    filters: Record<string, any>,
+    division?: number | null,
+  ) {
+    const compVis = buildCompanyVisibilityWhere(user, 'c', division);
+    const oppVis = buildOpportunityVisibilityWhere(user, 'o', 'c', division);
+    const limit = Math.min(Math.max(Number(filters?.limit) || 12, 1), 20);
+    const isAdmin = user.role === 'SUPER_ADMIN' || user.role === 'DIVISION_ADMIN';
+
+    switch (tool) {
+      case 'companies': {
+        const clauses = [compVis.sql];
+        const params: any[] = [...compVis.params];
+
+        if (filters?.search) {
+          const q = `%${String(filters.search).trim()}%`;
+          clauses.push(`(c.name LIKE ? OR c.country LIKE ? OR c.region LIKE ?)`);
+          params.push(q, q, q);
+        }
+        if (filters?.country) {
+          clauses.push(`c.country LIKE ?`);
+          params.push(`%${String(filters.country).trim()}%`);
+        }
+        if (filters?.region) {
+          clauses.push(`c.region LIKE ?`);
+          params.push(`%${String(filters.region).trim()}%`);
+        }
+        if (['CURRENT', 'SAMPLE', 'POTENTIAL'].includes(String(filters?.customer_type || '').toUpperCase())) {
+          clauses.push(`c.customer_type = ?`);
+          params.push(String(filters.customer_type).toUpperCase());
+        }
+        if (filters?.assigned_to_me) {
+          clauses.push(`(c.sales_person_id = ? OR c.account_holder_id = ?)`);
+          params.push(user.id, user.id);
+        }
+
+        const rows = await this.db.query<any[]>(
+          `SELECT
+            c.id,
+            c.name,
+            c.country,
+            c.region,
+            c.customer_type,
+            sp.full_name AS sales_person_name,
+            (SELECT COUNT(*) FROM crm_opportunities op WHERE op.company_id = c.id AND op.deleted_at IS NULL AND op.status = 'OPEN') AS open_opp_count,
+            (SELECT COALESCE(SUM(op.amount_usd), 0) FROM crm_opportunities op WHERE op.company_id = c.id AND op.deleted_at IS NULL AND op.status = 'OPEN') AS open_opp_usd,
+            NULLIF(GREATEST(
+              COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id), '1970-01-01 00:00:00'),
+              COALESCE((SELECT MAX(a.created_at) FROM crm_activities a WHERE a.company_id = c.id), '1970-01-01 00:00:00')
+            ), '1970-01-01 00:00:00') AS last_interacted_at
+           FROM crm_companies c
+           LEFT JOIN crm_users sp ON sp.id = c.sales_person_id
+           WHERE ${clauses.join(' AND ')}
+           ORDER BY open_opp_usd DESC, c.updated_at DESC
+           LIMIT ${limit}`,
+          params,
+        );
+        return { tool, count: rows.length, rows };
+      }
+
+      case 'opportunities': {
+        const clauses = [oppVis.sql];
+        const params: any[] = [...oppVis.params];
+        const status = ['OPEN', 'WON', 'LOST'].includes(String(filters?.status || '').toUpperCase())
+          ? String(filters.status).toUpperCase()
+          : 'OPEN';
+        clauses.push(`o.status = ?`);
+        params.push(status);
+
+        if (filters?.search) {
+          const q = `%${String(filters.search).trim()}%`;
+          clauses.push(`(o.title LIKE ? OR c.name LIKE ?)`);
+          params.push(q, q);
+        }
+        if (filters?.country) {
+          clauses.push(`c.country LIKE ?`);
+          params.push(`%${String(filters.country).trim()}%`);
+        }
+        if (filters?.region) {
+          clauses.push(`c.region LIKE ?`);
+          params.push(`%${String(filters.region).trim()}%`);
+        }
+        if (filters?.min_amount_usd != null && Number.isFinite(Number(filters.min_amount_usd))) {
+          clauses.push(`o.amount_usd >= ?`);
+          params.push(Number(filters.min_amount_usd));
+        }
+        if (filters?.min_win_prob != null && Number.isFinite(Number(filters.min_win_prob))) {
+          clauses.push(`o.win_probability >= ?`);
+          params.push(Number(filters.min_win_prob));
+        }
+        if (filters?.close_month && /^\d{4}-\d{2}$/.test(String(filters.close_month).trim())) {
+          clauses.push(`DATE_FORMAT(o.expected_close_date, '%Y-%m') = ?`);
+          params.push(String(filters.close_month).trim());
+        }
+        if (filters?.assigned_to_me) {
+          clauses.push(`(o.owner_id = ? OR c.sales_person_id = ? OR c.account_holder_id = ?)`);
+          params.push(user.id, user.id, user.id);
+        }
+
+        const rows = await this.db.query<any[]>(
+          `SELECT
+            o.id,
+            o.title,
+            o.company_id,
+            c.name AS company_name,
+            c.country,
+            o.status,
+            o.amount_usd,
+            o.win_probability,
+            DATE_FORMAT(o.expected_close_date, '%Y-%m-%d') AS expected_close_date,
+            s.stage_name,
+            u.full_name AS owner_name
+           FROM crm_opportunities o
+           LEFT JOIN crm_companies c ON c.id = o.company_id
+           LEFT JOIN crm_pipeline_stages s ON s.id = o.stage_id
+           LEFT JOIN crm_users u ON u.id = o.owner_id
+           WHERE ${clauses.join(' AND ')}
+           ORDER BY o.win_probability DESC, o.amount_usd DESC, o.expected_close_date ASC
+           LIMIT ${limit}`,
+          params,
+        );
+        return { tool, count: rows.length, rows };
+      }
+
+      case 'unanswered_emails': {
+        const hours = Math.min(Math.max(Number(filters?.hours_waiting) || 24, 1), 720);
+        const clauses = [compVis.sql, `e.direction = 'INBOUND'`, `e.sent_at < DATE_SUB(NOW(), INTERVAL ? HOUR)`];
+        const params: any[] = [...compVis.params, hours];
+
+        if (filters?.country) {
+          clauses.push(`c.country LIKE ?`);
+          params.push(`%${String(filters.country).trim()}%`);
+        }
+        if (filters?.region) {
+          clauses.push(`c.region LIKE ?`);
+          params.push(`%${String(filters.region).trim()}%`);
+        }
+        if (filters?.assigned_to_me || !isAdmin) {
+          if (filters?.assigned_to_me) {
+            clauses.push(`(c.sales_person_id = ? OR c.account_holder_id = ?)`);
+            params.push(user.id, user.id);
+          }
+        }
+
+        const rows = await this.db.query<any[]>(
+          `SELECT
+            c.id AS company_id,
+            c.name AS company_name,
+            c.country,
+            c.customer_type,
+            e.id AS email_id,
+            e.subject,
+            TIMESTAMPDIFF(HOUR, e.sent_at, NOW()) AS hours_waiting,
+            sp.full_name AS sales_person_name
+           FROM (
+             SELECT e1.company_id, MAX(e1.sent_at) AS max_sent_at
+             FROM crm_emails e1
+             WHERE e1.sent_at >= DATE_SUB(NOW(), INTERVAL 45 DAY)
+             GROUP BY e1.company_id
+           ) latest
+           INNER JOIN crm_emails e ON e.company_id = latest.company_id AND e.sent_at = latest.max_sent_at
+           INNER JOIN crm_companies c ON c.id = e.company_id
+           LEFT JOIN crm_users sp ON sp.id = c.sales_person_id
+           WHERE ${clauses.join(' AND ')}
+           ORDER BY e.sent_at ASC
+           LIMIT ${limit}`,
+          params,
+        );
+        return { tool, count: rows.length, rows };
+      }
+
+      case 'silent_accounts': {
+        const days = Math.min(Math.max(Number(filters?.days_silent) || 30, 7), 365);
+        const clauses = [compVis.sql];
+        const params: any[] = [...compVis.params];
+
+        if (['CURRENT', 'SAMPLE', 'POTENTIAL'].includes(String(filters?.customer_type || '').toUpperCase())) {
+          clauses.push(`c.customer_type = ?`);
+          params.push(String(filters.customer_type).toUpperCase());
+        } else {
+          clauses.push(`c.customer_type IN ('CURRENT', 'SAMPLE')`);
+        }
+        if (filters?.country) {
+          clauses.push(`c.country LIKE ?`);
+          params.push(`%${String(filters.country).trim()}%`);
+        }
+        if (filters?.region) {
+          clauses.push(`c.region LIKE ?`);
+          params.push(`%${String(filters.region).trim()}%`);
+        }
+        if (filters?.assigned_to_me) {
+          clauses.push(`(c.sales_person_id = ? OR c.account_holder_id = ?)`);
+          params.push(user.id, user.id);
+        }
+
+        const rows = await this.db.query<any[]>(
+          `SELECT
+            c.id AS company_id,
+            c.name AS company_name,
+            c.country,
+            c.region,
+            c.customer_type,
+            DATEDIFF(NOW(), COALESCE(
+              NULLIF(GREATEST(
+                COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id), '1970-01-01 00:00:00'),
+                COALESCE((SELECT MAX(a.created_at) FROM crm_activities a WHERE a.company_id = c.id), '1970-01-01 00:00:00')
+              ), '1970-01-01 00:00:00'),
+              c.created_at
+            )) AS days_silent,
+            sp.full_name AS sales_person_name
+           FROM crm_companies c
+           LEFT JOIN crm_users sp ON sp.id = c.sales_person_id
+           WHERE ${clauses.join(' AND ')}
+           HAVING days_silent >= ${days}
+           ORDER BY days_silent DESC
+           LIMIT ${limit}`,
+          params,
+        );
+        return { tool, count: rows.length, rows };
+      }
+
+      case 'tasks': {
+        const clauses = [
+          `a.activity_type = 'TASK'`,
+          `a.completed_at IS NULL`,
+          `(o.id IS NULL OR o.deleted_at IS NULL)`,
+        ];
+        const params: any[] = [];
+
+        if (!isAdmin || filters?.assigned_to_me) {
+          clauses.push(`(a.assigned_to = ? OR a.created_by = ?)`);
+          params.push(user.id, user.id);
+        }
+        if (filters?.overdue_only) {
+          clauses.push(`a.due_at IS NOT NULL AND a.due_at < NOW()`);
+        }
+
+        const rows = await this.db.query<any[]>(
+          `SELECT
+            a.id,
+            a.subject,
+            DATE_FORMAT(a.due_at, '%Y-%m-%d %H:%i') AS due_at,
+            (a.due_at IS NOT NULL AND a.due_at < NOW()) AS is_overdue,
+            a.company_id,
+            c.name AS company_name,
+            o.title AS opportunity_title,
+            u.full_name AS assigned_to_name
+           FROM crm_activities a
+           LEFT JOIN crm_companies c ON c.id = a.company_id
+           LEFT JOIN crm_opportunities o ON o.id = a.opportunity_id
+           LEFT JOIN crm_users u ON u.id = a.assigned_to
+           WHERE ${clauses.join(' AND ')}
+           ORDER BY (a.due_at IS NULL) ASC, a.due_at ASC
+           LIMIT ${limit}`,
+          params,
+        );
+        return { tool, count: rows.length, rows };
+      }
+
+      case 'email_search': {
+        const keyword = String(filters?.keyword || '').trim();
+        const clauses = [compVis.sql];
+        const params: any[] = [...compVis.params];
+
+        if (keyword) {
+          const q = `%${keyword}%`;
+          clauses.push(`(e.subject LIKE ? OR e.snippet LIKE ?)`);
+          params.push(q, q);
+        }
+        if (filters?.company_name) {
+          clauses.push(`c.name LIKE ?`);
+          params.push(`%${String(filters.company_name).trim()}%`);
+        }
+
+        const rows = await this.db.query<any[]>(
+          `SELECT
+            e.id,
+            e.company_id,
+            c.name AS company_name,
+            e.subject,
+            e.snippet,
+            e.direction,
+            DATE_FORMAT(e.sent_at, '%Y-%m-%d %H:%i') AS sent_at
+           FROM crm_emails e
+           INNER JOIN crm_companies c ON c.id = e.company_id
+           WHERE ${clauses.join(' AND ')}
+           ORDER BY e.sent_at DESC
+           LIMIT ${limit}`,
+          params,
+        );
+        return { tool, count: rows.length, rows };
+      }
+
+      case 'pipeline_summary':
+      default: {
+        const summary = await this.getDashboardSummary(user, division);
+        return {
+          tool: 'pipeline_summary',
+          companyStats: summary.companyStats,
+          oppStats: summary.oppStats,
+          byRegion: (summary.byRegion || []).slice(0, 6),
+          byCloseMonth: (summary.byCloseMonth || []).slice(0, 6),
+        };
+      }
+    }
+  }
+
+  async askCopilot(
+    user: CrmAuthUser,
+    body: {
+      question: string;
+      division?: number | null;
+      history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+    },
+  ) {
+    const question = String(body?.question || '').trim();
+    if (!question) {
+      throw new BadRequestException('Please enter a question.');
+    }
+
+    const division = body?.division ? Number(body.division) : null;
+    const recentHistory = Array.isArray(body?.history)
+      ? body.history
+          .slice(-4)
+          .map((h) => `${h.role === 'assistant' ? 'Assistant' : 'User'}: ${String(h.text || '').slice(0, 300)}`)
+          .join('\n')
+      : '';
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const plannerPrompt = `You are a CRM query planner for Earthfoam CRM. Today is ${todayIso}. User role: ${user.role}.
+Given the user's question and recent chat context, pick 1 to 3 safe CRM lookup tools to fetch the exact data needed.
+
+Available tools and their optional filters:
+1. "companies": { "search": string, "country": string, "region": string, "customer_type": "CURRENT"|"SAMPLE"|"POTENTIAL", "assigned_to_me": boolean, "limit": number }
+2. "opportunities": { "status": "OPEN"|"WON"|"LOST", "search": string, "country": string, "region": string, "min_amount_usd": number, "min_win_prob": number, "close_month": "YYYY-MM", "assigned_to_me": boolean, "limit": number }
+3. "unanswered_emails": { "hours_waiting": number, "country": string, "region": string, "assigned_to_me": boolean, "limit": number }
+4. "silent_accounts": { "days_silent": number, "customer_type": "CURRENT"|"SAMPLE"|"POTENTIAL", "country": string, "region": string, "assigned_to_me": boolean, "limit": number }
+5. "tasks": { "overdue_only": boolean, "assigned_to_me": boolean, "limit": number }
+6. "email_search": { "keyword": string, "company_name": string, "limit": number }
+7. "pipeline_summary": {}
+
+Return JSON ONLY:
+{
+  "queries": [
+    { "tool": "tool_name", "filters": {} }
+  ]
+}
+
+${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}User question: ${question}`;
+
+    const plan = await this.callGeminiJson<{ queries?: Array<{ tool: string; filters?: Record<string, any> }> }>(
+      plannerPrompt,
+      0.1,
+    );
+
+    const allowedTools = new Set([
+      'companies',
+      'opportunities',
+      'unanswered_emails',
+      'silent_accounts',
+      'tasks',
+      'email_search',
+      'pipeline_summary',
+    ]);
+
+    const plannedQueries = (Array.isArray(plan?.queries) ? plan.queries : [])
+      .filter((q) => q && allowedTools.has(String(q.tool)))
+      .slice(0, 3);
+
+    const effectiveQueries =
+      plannedQueries.length > 0 ? plannedQueries : [{ tool: 'pipeline_summary', filters: {} }];
+
+    const toolResults = await Promise.all(
+      effectiveQueries.map((q) =>
+        this.runCopilotTool(user, String(q.tool), q.filters || {}, division),
+      ),
+    );
+
+    const synthPrompt = `You are Earthfoam CRM Copilot, a sharp, concise assistant for ${user.full_name || 'the user'} (${user.role}).
+Answer the user's question using ONLY the retrieved CRM records below. Never invent company names, deals, emails, or dollar figures. If no matching records were found, state that clearly.
+
+Return JSON ONLY matching this exact schema:
+{
+  "answer": "Concise 2-5 sentence plain-English answer (short '-' bullets are great when listing items)",
+  "records": [
+    {
+      "type": "COMPANY",
+      "id": 123,
+      "company_id": 123,
+      "title": "Exact company or deal name",
+      "subtitle": "Short context (e.g. USA · $45,000 · 75% win)",
+      "badge": "Optional short status tag"
+    }
+  ],
+  "follow_ups": ["2-3 short suggested follow-up questions"]
+}
+
+Rules for records:
+- Include up to 8 most relevant records from the retrieved data so the user can click straight into them.
+- "type" must be one of: "COMPANY", "OPPORTUNITY", "EMAIL", "TASK".
+- Always copy the exact numeric "id" and "company_id" from the retrieved data.
+
+${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}User question: ${question}
+
+Retrieved CRM data:
+${JSON.stringify(toolResults)}`;
+
+    const synthesized = await this.callGeminiJson<any>(synthPrompt, 0.2);
+
+    const rawRecords = Array.isArray(synthesized?.records) ? synthesized.records.slice(0, 8) : [];
+    const records = rawRecords.map((r: any) => {
+      const type = ['COMPANY', 'OPPORTUNITY', 'EMAIL', 'TASK'].includes(
+        String(r?.type || '').toUpperCase(),
+      )
+        ? String(r.type).toUpperCase()
+        : 'COMPANY';
+      const id = r?.id ? Number(r.id) : null;
+      const companyId = r?.company_id ? Number(r.company_id) : type === 'COMPANY' ? id : null;
+
+      let route = '/companies';
+      if (type === 'EMAIL') {
+        route = companyId ? `/emails?companyId=${companyId}` : '/emails';
+      } else if (type === 'TASK') {
+        route = '/tasks';
+      } else if (type === 'OPPORTUNITY') {
+        route = '/opportunities';
+      } else {
+        route = companyId ? `/companies?open=${companyId}` : '/companies';
+      }
+
+      return {
+        type,
+        id,
+        company_id: companyId,
+        title: String(r?.title || 'Record').trim(),
+        subtitle: String(r?.subtitle || '').trim(),
+        badge: r?.badge ? String(r.badge).trim() : null,
+        route,
+      };
+    });
+
+    return {
+      answer: String(synthesized?.answer || 'Here is what I found in your CRM.').trim(),
+      records,
+      follow_ups: Array.isArray(synthesized?.follow_ups)
+        ? synthesized.follow_ups.map((x: any) => String(x)).filter(Boolean).slice(0, 3)
+        : [],
+      tools_used: effectiveQueries.map((q) => q.tool),
+    };
+  }
 }

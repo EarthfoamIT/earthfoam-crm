@@ -20,6 +20,7 @@ import { useAuth } from '@/context/AuthContext';
 import { canAccess, type CrmModuleKey } from '@/lib/permissions';
 import { StatusChip } from '@/components/ui';
 import { CommandPalette } from '@/components/CommandPalette';
+import { AskCrmCopilot } from '@/components/AskCrmCopilot';
 
 const NAV_GROUPS: Array<{
   title: string;
@@ -62,6 +63,7 @@ export const Layout: React.FC = () => {
   const navigate = useNavigate();
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -190,6 +192,15 @@ export const Layout: React.FC = () => {
                 Ctrl+K
               </kbd>
             </button>
+            <button
+              type="button"
+              onClick={() => setCopilotOpen(true)}
+              className="flex items-center gap-1.5 h-8 px-3 rounded-full bg-brand-bg text-brand-text border border-brand/25 hover:bg-brand-solid hover:text-white text-xs font-bold transition-colors shrink-0"
+              title="Ask Earthfoam CRM Copilot"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Ask AI</span>
+            </button>
           </div>
 
           {user?.role === 'SUPER_ADMIN' ? (
@@ -221,7 +232,15 @@ export const Layout: React.FC = () => {
         </main>
       </div>
 
-      <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
+      <CommandPalette
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onOpenCopilot={() => {
+          setSearchOpen(false);
+          setCopilotOpen(true);
+        }}
+      />
+      <AskCrmCopilot open={copilotOpen} onClose={() => setCopilotOpen(false)} />
     </div>
   );
 };

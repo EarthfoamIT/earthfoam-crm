@@ -159,6 +159,19 @@ export class AdminController {
     );
   }
 
+  @Post('copilot/ask')
+  askCopilot(
+    @CurrentUser() user: CrmAuthUser,
+    @Body()
+    body: {
+      question: string;
+      division?: number | null;
+      history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+    },
+  ) {
+    return this.admin.askCopilot(user, body);
+  }
+
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
   @Get('erp-bridge/status')
   getErpBridgeStatus() {

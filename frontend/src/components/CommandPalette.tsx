@@ -189,9 +189,14 @@ const HighlightText: React.FC<{ text: string; query: string }> = ({ text, query 
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
+  onOpenCopilot?: () => void;
 }
 
-export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
+export const CommandPalette: React.FC<CommandPaletteProps> = ({
+  open,
+  onClose,
+  onOpenCopilot,
+}) => {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
@@ -260,6 +265,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
           },
         });
       }
+      if (onOpenCopilot) {
+        items.push({
+          key: 'action-ask-copilot',
+          section: 'Quick Actions',
+          label: 'Ask CRM Copilot (AI)',
+          sub: 'Ask plain-English questions across accounts, deals & emails',
+          icon: <Sparkles className="w-4 h-4 text-brand-text" />,
+          onSelect: () => {
+            onClose();
+            onOpenCopilot();
+          },
+        });
+      }
       for (const a of QUICK_ACTIONS.filter((act) => !act.module || canAccess(user, act.module, 'VIEW'))) {
         items.push({
           key: a.id,
@@ -281,6 +299,23 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
         (!a.module || canAccess(user, a.module, 'VIEW')) &&
         (a.label.toLowerCase().includes(trimmed) || a.keywords.includes(trimmed)),
     );
+    if (
+      onOpenCopilot &&
+      ('ask crm copilot ai chat question search'.includes(trimmed) ||
+        'copilot'.includes(trimmed))
+    ) {
+      items.push({
+        key: 'action-ask-copilot',
+        section: 'Actions',
+        label: 'Ask CRM Copilot (AI)',
+        sub: 'Ask plain-English questions across accounts, deals & emails',
+        icon: <Sparkles className="w-4 h-4 text-brand-text" />,
+        onSelect: () => {
+          onClose();
+          onOpenCopilot();
+        },
+      });
+    }
     for (const a of matchingActions) {
       items.push({
         key: a.id,

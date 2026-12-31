@@ -11,7 +11,8 @@ import {
 } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
-import { Button, Card, Skeleton, StatusChip } from '@/components/ui';
+import { Button, Card, Modal, Skeleton, StatusChip } from '@/components/ui';
+import { formatDate } from '@/lib/date';
 
 interface PriorityAction {
   title: string;
@@ -39,6 +40,44 @@ interface DashboardAiBriefResponse {
     overdue_tasks_count?: number;
     likely_count?: number;
     likely_usd?: number;
+    unanswered_emails?: Array<{
+      company_id: number;
+      company_name: string;
+      country?: string;
+      customer_type?: string;
+      subject?: string;
+      hours_waiting?: number;
+      sales_person_name?: string;
+    }>;
+    silent_accounts?: Array<{
+      company_id: number;
+      company_name: string;
+      country?: string;
+      customer_type?: string;
+      days_silent?: number;
+      sales_person_name?: string;
+    }>;
+    tasks?: Array<{
+      id: number;
+      subject?: string;
+      due_at?: string;
+      is_overdue?: number | boolean;
+      company_id?: number;
+      company_name?: string;
+      opportunity_title?: string;
+      assigned_to_name?: string;
+    }>;
+    priority_deals?: Array<{
+      id: number;
+      title?: string;
+      company_id?: number;
+      company_name?: string;
+      amount_usd?: number;
+      win_probability?: number;
+      expected_close_date?: string;
+      stage_name?: string;
+      owner_name?: string;
+    }>;
   } | null;
   brief: DashboardAiBriefPayload | null;
 }
@@ -67,6 +106,9 @@ export const DashboardAiBrief: React.FC<{ division: number | null }> = ({ divisi
   const queryClient = useQueryClient();
   const [collapsed, setCollapsed] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [drilldown, setDrilldown] = useState<'unanswered' | 'silent' | 'tasks' | 'likely' | null>(
+    null,
+  );
 
   const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'DIVISION_ADMIN';
   const queryKey = ['dashboard-ai-brief', division, user?.id];
@@ -211,24 +253,52 @@ export const DashboardAiBrief: React.FC<{ division: number | null }> = ({ divisi
         <div className="mt-3 space-y-3">
           {metrics && (
             <div className="flex items-center gap-1.5 flex-wrap">
-              <StatusChip
-                tone={Number(metrics.unanswered_count) > 0 ? 'danger' : 'neutral'}
-                label={`${Number(metrics.unanswered_count || 0)} Unanswered Emails`}
-              />
-              <StatusChip
-                tone={Number(metrics.silent_accounts_count) > 0 ? 'warning' : 'neutral'}
-                label={`${Number(metrics.silent_accounts_count || 0)} Silent Key Accounts`}
-              />
-              <StatusChip
-                tone={Number(metrics.overdue_tasks_count) > 0 ? 'danger' : 'neutral'}
-                label={`${Number(metrics.overdue_tasks_count || 0)} Overdue Tasks`}
-              />
-              <StatusChip
-                tone="success"
-                label={`${Number(metrics.likely_count || 0)} Likely Wins ($${Number(
-                  metrics.likely_usd || 0,
-                ).toLocaleString()})`}
-              />
+              <button
+                type="button"
+                onClick={() => setDrilldown('unanswered')}
+                title="Click to view unanswered emails"
+                className="cursor-pointer hover:opacity-85 transition-opacity"
+              >
+                <StatusChip
+                  tone={Number(metrics.unanswered_count) > 0 ? 'danger' : 'neutral'}
+                  label={`${Number(metrics.unanswered_count || 0)} Unanswered Emails`}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrilldown('silent')}
+                title="Click to view silent key accounts"
+                className="cursor-pointer hover:opacity-85 transition-opacity"
+              >
+                <StatusChip
+                  tone={Number(metrics.silent_accounts_count) > 0 ? 'warning' : 'neutral'}
+                  label={`${Number(metrics.silent_accounts_count || 0)} Silent Key Accounts`}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrilldown('tasks')}
+                title="Click to view overdue tasks"
+                className="cursor-pointer hover:opacity-85 transition-opacity"
+              >
+                <StatusChip
+                  tone={Number(metrics.overdue_tasks_count) > 0 ? 'danger' : 'neutral'}
+                  label={`${Number(metrics.overdue_tasks_count || 0)} Overdue Tasks`}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrilldown('likely')}
+                title="Click to view likely wins"
+                className="cursor-pointer hover:opacity-85 transition-opacity"
+              >
+                <StatusChip
+                  tone="success"
+                  label={`${Number(metrics.likely_count || 0)} Likely Wins ($${Number(
+                    metrics.likely_usd || 0,
+                  ).toLocaleString()})`}
+                />
+              </button>
             </div>
           )}
 
@@ -306,6 +376,219 @@ export const DashboardAiBrief: React.FC<{ division: number | null }> = ({ divisi
           </div>
         </div>
       )}
+
+      <Modal
+        open={!!drilldown}
+        onClose={() => setDrilldown(null)}
+        maxWidth="lg"
+        title={
+          drilldown === 'unanswered'
+            ? 'Unanswered Customer Emails'
+            : drilldown === 'silent'
+              ? 'Silent Key Accounts'
+              : drilldown === 'tasks'
+                ? 'Overdue & Due-Soon Tasks'
+                : 'Likely Wins (≥ 70%)'
+        }
+        subtitle={
+          drilldown === 'unanswered'
+            ? 'Latest inbound customer email still awaiting a reply — click any row to open emails'
+            : drilldown === 'silent'
+              ? 'Current or Sample accounts with no recent email or activity — click to open company'
+              : drilldown === 'tasks'
+                ? 'Click any row to open Follow-Ups'
+                : 'High-confidence open opportunities — click to open Pipeline'
+        }
+      >
+        {drilldown === 'unanswered' && (
+          <div className="space-y-2 max-h-[60vh] overflow-y-auto">
+            {(metrics?.unanswered_emails || []).length === 0 ? (
+              <div className="py-6 text-center text-xs text-muted">
+                No unanswered customer emails right now.
+              </div>
+            ) : (
+              (metrics?.unanswered_emails || []).map((item) => {
+                const hrs = Number(item.hours_waiting || 0);
+                const waitLabel =
+                  hrs >= 48 ? `${Math.round(hrs / 24)}d waiting` : `${hrs}h waiting`;
+                return (
+                  <button
+                    key={`unans-${item.company_id}`}
+                    type="button"
+                    onClick={() => {
+                      setDrilldown(null);
+                      navigate(`/emails?companyId=${item.company_id}`);
+                    }}
+                    className="w-full text-left p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle transition-colors flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-bold text-ink">{item.company_name}</span>
+                        {item.country && (
+                          <span className="text-[11px] text-muted">· {item.country}</span>
+                        )}
+                        <StatusChip tone="danger" label={waitLabel} />
+                      </div>
+                      <div className="text-[11px] text-body truncate">
+                        {item.subject || '(No subject)'}
+                      </div>
+                      {item.sales_person_name && (
+                        <div className="text-[10px] text-muted">
+                          Rep: {item.sales_person_name}
+                        </div>
+                      )}
+                    </div>
+                    <ArrowUpRight className="w-3.5 h-3.5 text-muted shrink-0" />
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {drilldown === 'silent' && (
+          <div className="space-y-2 max-h-[60vh] overflow-y-auto">
+            {(metrics?.silent_accounts || []).length === 0 ? (
+              <div className="py-6 text-center text-xs text-muted">
+                No silent key accounts flagged.
+              </div>
+            ) : (
+              (metrics?.silent_accounts || []).map((item) => (
+                <button
+                  key={`silent-${item.company_id}`}
+                  type="button"
+                  onClick={() => {
+                    setDrilldown(null);
+                    navigate(`/companies?open=${item.company_id}`);
+                  }}
+                  className="w-full text-left p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle transition-colors flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-bold text-ink">{item.company_name}</span>
+                      {item.country && (
+                        <span className="text-[11px] text-muted">· {item.country}</span>
+                      )}
+                      {item.customer_type && (
+                        <StatusChip tone="neutral" label={item.customer_type} />
+                      )}
+                      <StatusChip
+                        tone="warning"
+                        label={`${Number(item.days_silent || 0)} days silent`}
+                      />
+                    </div>
+                    {item.sales_person_name && (
+                      <div className="text-[10px] text-muted">
+                        Rep: {item.sales_person_name}
+                      </div>
+                    )}
+                  </div>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-muted shrink-0" />
+                </button>
+              ))
+            )}
+          </div>
+        )}
+
+        {drilldown === 'tasks' && (
+          <div className="space-y-2 max-h-[60vh] overflow-y-auto">
+            {(() => {
+              const allTasks = metrics?.tasks || [];
+              const overdue = allTasks.filter((t) => Number(t.is_overdue) === 1);
+              const list = overdue.length > 0 ? overdue : allTasks;
+              if (list.length === 0) {
+                return (
+                  <div className="py-6 text-center text-xs text-muted">
+                    No overdue tasks right now.
+                  </div>
+                );
+              }
+              return list.map((t) => (
+                <button
+                  key={`task-${t.id}`}
+                  type="button"
+                  onClick={() => {
+                    setDrilldown(null);
+                    navigate('/tasks');
+                  }}
+                  className="w-full text-left p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle transition-colors flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-bold text-ink">
+                        {t.subject || 'Follow-up task'}
+                      </span>
+                      {Number(t.is_overdue) === 1 && <StatusChip tone="danger" label="Overdue" />}
+                    </div>
+                    <div className="text-[11px] text-muted truncate">
+                      {[
+                        t.company_name,
+                        t.opportunity_title,
+                        t.due_at ? `Due ${formatDate(t.due_at)}` : null,
+                        t.assigned_to_name ? `Assigned: ${t.assigned_to_name}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  </div>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-muted shrink-0" />
+                </button>
+              ));
+            })()}
+          </div>
+        )}
+
+        {drilldown === 'likely' && (
+          <div className="space-y-2 max-h-[60vh] overflow-y-auto">
+            {(() => {
+              const likelyDeals = (metrics?.priority_deals || []).filter(
+                (d) => Number(d.win_probability || 0) >= 70,
+              );
+              if (likelyDeals.length === 0) {
+                return (
+                  <div className="py-6 text-center text-xs text-muted">
+                    No deals with ≥ 70% win probability.
+                  </div>
+                );
+              }
+              return likelyDeals.map((d) => (
+                <button
+                  key={`deal-${d.id}`}
+                  type="button"
+                  onClick={() => {
+                    setDrilldown(null);
+                    navigate('/opportunities');
+                  }}
+                  className="w-full text-left p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle transition-colors flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-bold text-ink">{d.title}</span>
+                      <StatusChip
+                        tone="success"
+                        label={`${Number(d.win_probability || 0)}% win`}
+                      />
+                    </div>
+                    <div className="text-[11px] text-muted truncate">
+                      {[
+                        d.company_name,
+                        `$${Number(d.amount_usd || 0).toLocaleString()}`,
+                        d.stage_name,
+                        d.expected_close_date
+                          ? `Close: ${formatDate(d.expected_close_date)}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  </div>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-muted shrink-0" />
+                </button>
+              ));
+            })()}
+          </div>
+        )}
+      </Modal>
     </Card>
   );
 };
