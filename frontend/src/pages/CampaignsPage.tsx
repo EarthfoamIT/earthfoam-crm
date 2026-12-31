@@ -26,7 +26,7 @@ export const CampaignsPage: React.FC = () => {
   const [contactScope, setContactScope] = useState<'ALL' | 'PRIMARY_ONLY' | 'ROLES'>('ALL');
   const [selectedRoles, setSelectedRoles] = useState<string[]>([]);
   const [templateId, setTemplateId] = useState<number | null>(null);
-  const [subject, setSubject] = useState('');
+  const [subject, setSubject] = useState(() => searchParams.get('subject') || '');
   const [bodyHtml, setBodyHtml] = useState(
     '<p>Dear {{first_name}},</p><p>Warm greetings from Earthfoam!</p>',
   );

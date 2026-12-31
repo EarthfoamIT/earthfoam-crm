@@ -15,6 +15,8 @@ import { DbService } from './db/db.service';
 import { ErpApiKeyGuard } from './erp-bridge/erp-api-key.guard';
 import { ErpBridgeService } from './erp-bridge/erp-bridge.service';
 import { ErpWebhookController } from './erp-bridge/erp-webhook.controller';
+import { EventsController } from './events/events.controller';
+import { EventsService } from './events/events.service';
 import { MailSyncController } from './mail-sync/mail-sync.controller';
 import { MailSyncService } from './mail-sync/mail-sync.service';
 import { OpportunitiesController } from './opportunities/opportunities.controller';
@@ -31,6 +33,7 @@ import { OpportunitiesService } from './opportunities/opportunities.service';
     MailSyncController,
     AdminController,
     ErpWebhookController,
+    EventsController,
   ],
   providers: [
     DbService,
@@ -45,6 +48,7 @@ import { OpportunitiesService } from './opportunities/opportunities.service';
     CampaignsService,
     MailSyncService,
     AdminService,
+    EventsService,
   ],
 })
 export class AppModule {}

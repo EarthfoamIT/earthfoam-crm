@@ -409,3 +409,22 @@ CREATE TABLE `crm_campaign_attachments` (
   KEY `idx_camp_att` (`campaign_id`),
   CONSTRAINT `fk_camp_att_campaign` FOREIGN KEY (`campaign_id`) REFERENCES `crm_campaigns` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+
+CREATE TABLE `crm_events` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `event_key` VARCHAR(180) NULL,
+  `title` VARCHAR(200) NOT NULL,
+  `country` VARCHAR(80) NOT NULL DEFAULT 'GLOBAL',
+  `event_date` DATE NOT NULL,
+  `category` ENUM('GREETING', 'INTERNATIONAL', 'OFFICE_CLOSED', 'TRADE_SHOW', 'HIDDEN') NOT NULL DEFAULT 'GREETING',
+  `suggested_subject` VARCHAR(255) NULL,
+  `notes` TEXT NULL,
+  `is_custom` TINYINT(1) NOT NULL DEFAULT 0,
+  `created_by` BIGINT UNSIGNED NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_crm_events_key` (`event_key`),
+  KEY `idx_crm_events_date` (`event_date`),
+  KEY `idx_crm_events_country` (`country`)
+) ENGINE=InnoDB;

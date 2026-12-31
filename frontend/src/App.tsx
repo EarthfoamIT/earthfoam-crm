@@ -12,6 +12,7 @@ import { CampaignsPage } from '@/pages/CampaignsPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { TasksPage } from '@/pages/TasksPage';
 import { EmailsPage } from '@/pages/EmailsPage';
+import { EventsPage } from '@/pages/EventsPage';
 import {
   CrmServiceHomePage,
   PrivacyPolicyPage,
@@ -61,6 +62,7 @@ export default function App() {
               <Route path="opportunities" element={<OpportunitiesPage />} />
               <Route path="emails" element={<EmailsPage />} />
               <Route path="tasks" element={<TasksPage />} />
+              <Route path="events" element={<EventsPage />} />
               <Route path="campaigns" element={<CampaignsPage />} />
               <Route path="settings" element={<SettingsPage />} />
             </Route>

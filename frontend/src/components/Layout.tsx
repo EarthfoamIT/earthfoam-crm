@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Building2,
+  CalendarDays,
   CheckSquare,
   Inbox,
   Kanban,
@@ -31,6 +32,7 @@ const NAV_ITEMS: Array<{
   { to: '/opportunities', label: 'Opportunities', icon: Kanban, module: 'opportunities' },
   { to: '/emails', label: 'Customer Emails', icon: Inbox, module: 'companies' },
   { to: '/tasks', label: 'Follow-Ups', icon: CheckSquare },
+  { to: '/events', label: 'Events & Holidays', icon: CalendarDays },
   { to: '/campaigns', label: 'Email Lists & Campaigns', icon: Mail, module: 'campaigns' },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];

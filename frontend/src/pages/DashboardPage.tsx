@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { Globe, Building2, TrendingUp, DollarSign, CalendarCheck, ArrowUpRight } from 'lucide-react';
+import { Globe, Building2, TrendingUp, DollarSign, CalendarCheck, CalendarDays, ArrowUpRight, Mail } from 'lucide-react';
 import api from '@/lib/api';
 import { formatDate } from '@/lib/date';
 import { useAuth } from '@/context/AuthContext';
@@ -44,6 +44,16 @@ export const DashboardPage: React.FC = () => {
     },
   });
 
+  const { data: eventsData } = useQuery({
+    queryKey: ['dashboard-upcoming-events', division],
+    queryFn: async () => {
+      const p = new URLSearchParams({ days: '30' });
+      if (division) p.set('division', String(division));
+      return (await api.get(`/events?${p.toString()}`)).data;
+    },
+  });
+
+  const upcomingEvents: any[] = (eventsData?.events || []).slice(0, 6);
   const cs = data?.companyStats || {};
   const os = data?.oppStats || {};
   const byCloseMonth: any[] = data?.byCloseMonth || [];
@@ -240,6 +250,60 @@ export const DashboardPage: React.FC = () => {
           </div>
         </Card>
       </div>
+
+      {/* Upcoming Customer Events (Next 30 Days) */}
+      <Card
+        title="Upcoming Customer Events (Next 30 Days)"
+        subtitle="Key holidays, international days & trade shows across your customer countries"
+        headerAction={
+          <Button variant="outlined" size="sm" onClick={() => navigate('/events')}>
+            <CalendarDays className="w-3.5 h-3.5" />
+            View All Events
+          </Button>
+        }
+      >
+        {upcomingEvents.length === 0 ? (
+          <div className="py-4 text-center text-xs text-muted">
+            No key greeting events in the next 30 days.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+            {upcomingEvents.map((ev: any) => (
+              <div
+                key={ev.event_key}
+                className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-bold text-ink truncate">{ev.title}</span>
+                    <StatusChip
+                      label={ev.days_until <= 0 ? 'Today' : `In ${ev.days_until}d`}
+                      tone={ev.days_until <= 7 ? 'brand' : 'neutral'}
+                    />
+                  </div>
+                  <div className="text-[11px] text-muted truncate mt-0.5">
+                    {ev.country === 'GLOBAL' ? 'Global' : ev.country} · {ev.account_count} account(s)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = new URLSearchParams();
+                    if (ev.country && ev.country !== 'GLOBAL') p.set('country', ev.country);
+                    if (ev.suggested_subject) p.set('subject', ev.suggested_subject);
+                    navigate(`/campaigns?${p.toString()}`);
+                  }}
+                  className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-brand-soft text-brand-text text-[11px] font-semibold hover:opacity-90"
+                  title="Prepare Greeting Email"
+                >
+                  <Mail className="w-3 h-3" />
+                  Wish
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
 
       {/* Moved down: Accounts Breakdown with By Region / By Country toggle */}
       <Card

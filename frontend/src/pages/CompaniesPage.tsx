@@ -5,6 +5,7 @@ import { ColumnDef, ColumnFiltersState } from '@tanstack/react-table';
 import {
   AlertTriangle,
   ArrowUpRight,
+  CalendarDays,
   ChevronDown,
   ChevronRight,
   Download,
@@ -185,6 +186,13 @@ export const CompaniesPage: React.FC = () => {
     queryKey: ['company-erp-samples', selectedId],
     enabled: Boolean(selectedId && drawerTab === 'erp'),
     queryFn: async () => (await api.get(`/companies/${selectedId}/erp-samples`)).data,
+  });
+
+  const { data: companyEvents = [] } = useQuery({
+    queryKey: ['company-upcoming-events', detail?.company?.country],
+    enabled: Boolean(detail?.company?.country),
+    queryFn: async () =>
+      (await api.get(`/events/company/${encodeURIComponent(detail.company.country)}`)).data,
   });
 
   useEffect(() => {
@@ -755,6 +763,40 @@ export const CompaniesPage: React.FC = () => {
       >
         {detail?.company ? (
           <div className="space-y-4">
+            {companyEvents.length > 0 ? (
+              <div className="p-2.5 rounded-xl bg-brand-soft/60 border border-brand/30 flex items-center justify-between gap-2 flex-wrap text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <CalendarDays className="w-4 h-4 text-brand-text shrink-0" />
+                  <div className="min-w-0">
+                    <span className="font-bold text-ink">{companyEvents[0].title}</span>{' '}
+                    <span className="text-muted">
+                      ({companyEvents[0].country === 'GLOBAL' ? 'Global' : companyEvents[0].country} ·{' '}
+                      {companyEvents[0].days_until <= 0
+                        ? 'Today'
+                        : `in ${companyEvents[0].days_until}d`}
+                      )
+                    </span>
+                  </div>
+                </div>
+                {canViewCampaigns ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = new URLSearchParams();
+                      if (detail.company.country) p.set('country', detail.company.country);
+                      if (companyEvents[0].suggested_subject) {
+                        p.set('subject', companyEvents[0].suggested_subject);
+                      }
+                      navigate(`/campaigns?${p.toString()}`);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-brand/40 text-[11px] font-semibold text-brand-text hover:bg-brand-bg shrink-0"
+                  >
+                    <Mail className="w-3 h-3" />
+                    Prepare Greeting
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             {/* Drawer Tabs */}
             <div className="flex items-center gap-1 border-b border-border-subtle pb-2 overflow-x-auto">
               {[
