@@ -26,6 +26,9 @@ export class EventsController {
       country?: string;
       tone?: 'warm' | 'formal' | 'short';
       customerType?: string;
+      currentSubject?: string;
+      currentBodyText?: string;
+      refinementInstruction?: string;
     },
   ) {
     return this.events.generateHolidayGreeting(body);
@@ -47,6 +50,9 @@ export class EventsController {
       aspectRatio?: '1:1' | '16:9';
       customNote?: string;
       forceRefresh?: boolean;
+      refinementInstruction?: string;
+      previousImageDataUrl?: string;
+      previousConcept?: string;
     },
   ) {
     return this.events.generateHolidayGreetingCard(user, body);

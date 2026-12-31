@@ -732,9 +732,13 @@ export class EventsService {
     country?: string;
     tone?: 'warm' | 'formal' | 'short';
     customerType?: string;
+    currentSubject?: string;
+    currentBodyText?: string;
+    refinementInstruction?: string;
   }) {
     const eventTitle = String(body?.eventTitle || '').trim();
-    if (!eventTitle) {
+    const refinementInstruction = String(body?.refinementInstruction || '').trim();
+    if (!eventTitle && !refinementInstruction) {
       throw new BadRequestException('Please enter a holiday or event name.');
     }
     const country = String(body?.country || '').trim();
@@ -755,24 +759,47 @@ export class EventsService {
           ? 'Tone: Brief and friendly (3-4 short lines total, easy to read at a glance).'
           : 'Tone: Warm, appreciative, and relationship-focused without being overly casual.';
 
-    const prompt = [
-      `You are writing a B2B customer holiday greeting email on behalf of Earthfoam (Sri Lankan natural & organic latex foam manufacturer).`,
-      `Occasion: "${eventTitle}"`,
-      country ? `Target Country/Region: "${country}"` : 'Audience: Global B2B customers and prospects',
-      customerType ? `Customer Segment: ${customerType}` : '',
-      toneGuidance,
-      `Rules:`,
-      `- Culturally respectful and authentic (no salesy pushiness — focus on goodwill and partnership).`,
-      `- Open with "Dear {{first_name}}," and naturally include "{{company_name}}" once in the message (e.g. "Wishing you and everyone at {{company_name}} a..."). Use the exact tokens {{first_name}} and {{company_name}}.`,
-      `- Do NOT include a personal sign-off name or signature block (our email app appends the rep's signature automatically).`,
-      `- Return ONLY valid JSON:`,
-      `{`,
-      `  "subject": "Clean, professional email subject line (e.g. Warm Wishes for ... from Earthfoam)",`,
-      `  "body_text": "Plain-text greeting email body starting with Dear {{first_name}}, with clean line breaks."`,
-      `}`,
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const prompt = refinementInstruction
+      ? [
+          `You are revising a B2B customer holiday greeting email on behalf of Earthfoam (Sri Lankan natural & organic latex foam manufacturer).`,
+          eventTitle ? `Occasion: "${eventTitle}"` : '',
+          country ? `Target Country/Region: "${country}"` : '',
+          toneGuidance,
+          `Current Subject: "${String(body?.currentSubject || '').trim()}"`,
+          `Current Body:\n${String(body?.currentBodyText || '').trim()}`,
+          ``,
+          `User's Refinement Instruction: "${refinementInstruction}"`,
+          ``,
+          `Rules:`,
+          `- Apply the user's instruction accurately while keeping the email warm, respectful, and B2B-appropriate.`,
+          `- Preserve the exact merge tokens {{first_name}} and {{company_name}} naturally.`,
+          `- Do NOT include a personal sign-off name or signature block (appended automatically).`,
+          `- Return ONLY valid JSON:`,
+          `{`,
+          `  "subject": "Updated email subject line",`,
+          `  "body_text": "Updated plain-text email body with clean line breaks."`,
+          `}`,
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : [
+          `You are writing a B2B customer holiday greeting email on behalf of Earthfoam (Sri Lankan natural & organic latex foam manufacturer).`,
+          `Occasion: "${eventTitle}"`,
+          country ? `Target Country/Region: "${country}"` : 'Audience: Global B2B customers and prospects',
+          customerType ? `Customer Segment: ${customerType}` : '',
+          toneGuidance,
+          `Rules:`,
+          `- Culturally respectful and authentic (no salesy pushiness — focus on goodwill and partnership).`,
+          `- Open with "Dear {{first_name}}," and naturally include "{{company_name}}" once in the message (e.g. "Wishing you and everyone at {{company_name}} a..."). Use the exact tokens {{first_name}} and {{company_name}}.`,
+          `- Do NOT include a personal sign-off name or signature block (our email app appends the rep's signature automatically).`,
+          `- Return ONLY valid JSON:`,
+          `{`,
+          `  "subject": "Clean, professional email subject line (e.g. Warm Wishes for ... from Earthfoam)",`,
+          `  "body_text": "Plain-text greeting email body starting with Dear {{first_name}}, with clean line breaks."`,
+          `}`,
+        ]
+          .filter(Boolean)
+          .join('\n');
 
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model,
@@ -863,8 +890,8 @@ export class EventsService {
   async getGreetingCardQuota(user: CrmAuthUser) {
     await this.ensureGreetingCardTables();
     const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'DIVISION_ADMIN';
-    const userLimit = isAdmin ? 10 : 3;
-    const orgLimit = 15;
+    const userLimit = isAdmin ? 5 : 2;
+    const orgLimit = 5;
 
     const [userRows, orgRows] = await Promise.all([
       this.db.query<any[]>(
@@ -880,14 +907,95 @@ export class EventsService {
 
     const userUsed = Number(userRows?.[0]?.cnt || 0);
     const orgUsed = Number(orgRows?.[0]?.cnt || 0);
+    const userRemaining = Math.max(0, userLimit - userUsed);
+    const orgRemaining = Math.max(0, orgLimit - orgUsed);
 
     return {
       user_used: userUsed,
       user_limit: userLimit,
-      user_remaining: Math.max(0, userLimit - userUsed),
+      user_remaining: Math.min(userRemaining, orgRemaining),
       org_used: orgUsed,
       org_limit: orgLimit,
-      org_remaining: Math.max(0, orgLimit - orgUsed),
+      org_remaining: orgRemaining,
+    };
+  }
+
+  private async createArtDirectorPrompt(params: {
+    apiKey: string;
+    eventTitle: string;
+    country: string;
+    style: 'cultural' | 'brand_twist';
+    aspectRatio: '1:1' | '16:9';
+    customNote: string;
+  }): Promise<{ concept: string; imagePrompt: string }> {
+    const textModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+    const directorPrompt = [
+      `You are an award-winning luxury B2B advertising Art Director for Earthfoam (a Sri Lankan manufacturer of GOLS-certified organic natural latex foam).`,
+      `Design ONE single minimalist, agency-grade studio photography or editorial visual concept for "${params.eventTitle}"${params.country ? ` (${params.country})` : ''}.`,
+      `Style mode: ${
+        params.style === 'brand_twist'
+          ? 'Earthfoam Brand Twist — cleverly combine ONE iconic Earthfoam element (e.g. a crisp unrolling cream pin-core perforated natural latex foam sheet, fresh green rubber-tree leaves, or an overhead ocean container ship) with ONE subtle holiday motif.'
+          : 'Festive Cultural — ONE single dramatic, refined studio photograph or architectural/editorial scene celebrating the holiday in its authentic colors (e.g. glowing brass lantern at twilight, crimson & gold silk/paper-cut emblem, deep ocean blue, or warm oil lamp).'
+      }`,
+      params.customNote ? `User creative note: ${params.customNote}` : '',
+      ``,
+      `STRICT RULES:`,
+      `- ONE cohesive focal subject only. NEVER mix multiple holidays, NEVER create busy clipart collages, stickers, or cartoon clutter.`,
+      `- Integrate ONE short, classy holiday headline/greeting (e.g. "${params.eventTitle}", "Season's Greetings", "Eid Mubarak", or a clever 3-5 word tagline) in clean, high-contrast editorial typography.`,
+      `- Composition: ${params.aspectRatio === '16:9' ? '16:9 wide banner' : '1:1 square postcard'} with clean uncluttered negative space in the bottom-right corner so our company logo can be overlaid afterward.`,
+      `- CRITICAL: Strictly NO company logo, NO brand name "Earthfoam", NO watermarks anywhere in the image (we overlay the real logo separately).`,
+      `- Return ONLY valid JSON:`,
+      `{`,
+      `  "concept": "1 concise sentence describing the creative concept and headline.",`,
+      `  "image_prompt": "Detailed 3-4 sentence studio photography / luxury editorial prompt specifying subject, lighting, materials, authentic holiday colors, the exact short holiday headline typography, clean bottom-right negative space, and NO company logo or brand name."`,
+      `}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          textModel,
+        )}:generateContent?key=${encodeURIComponent(params.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: directorPrompt }] }],
+            generationConfig: {
+              temperature: 0.5,
+              responseMimeType: 'application/json',
+            },
+          }),
+        },
+      );
+      if (resp.ok) {
+        const data: any = await resp.json();
+        const raw =
+          data?.candidates?.[0]?.content?.parts
+            ?.map((p: any) => p?.text || '')
+            .join('')
+            .trim() || '';
+        const parsed = JSON.parse(
+          raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim(),
+        );
+        if (parsed?.image_prompt) {
+          return {
+            concept: String(parsed.concept || ''),
+            imagePrompt: `${String(parsed.image_prompt)} Strictly no company logo, no brand name "Earthfoam", and no watermarks; leave clean space in the bottom-right corner for the logo overlay.`,
+          };
+        }
+      }
+    } catch {
+      // Fall back to deterministic studio prompt below
+    }
+
+    return {
+      concept: `Minimalist studio visual for ${params.eventTitle}`,
+      imagePrompt: `Minimalist luxury studio photography celebrating ${params.eventTitle}${
+        params.country ? ` in ${params.country}` : ''
+      }. Single clean focal subject with dramatic soft studio lighting, authentic rich holiday colors, and clean editorial typography reading "${params.eventTitle}". Leave uncluttered negative space in the bottom-right corner. Strictly no company logo, no brand name, and no clipart.`,
     };
   }
 
@@ -900,10 +1008,14 @@ export class EventsService {
       aspectRatio?: '1:1' | '16:9';
       customNote?: string;
       forceRefresh?: boolean;
+      refinementInstruction?: string;
+      previousImageDataUrl?: string;
+      previousConcept?: string;
     },
   ) {
     const eventTitle = String(body?.eventTitle || '').trim();
-    if (!eventTitle) {
+    const refinementInstruction = String(body?.refinementInstruction || '').trim();
+    if (!eventTitle && !refinementInstruction) {
       throw new BadRequestException('Please enter a holiday or event name.');
     }
 
@@ -914,7 +1026,7 @@ export class EventsService {
     const country = String(body?.country || '').trim();
     const year = new Date().getFullYear();
 
-    const normEvent = eventTitle
+    const normEvent = (eventTitle || 'holiday')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '')
@@ -923,7 +1035,7 @@ export class EventsService {
 
     await this.ensureGreetingCardTables();
 
-    if (!body?.forceRefresh && !customNote) {
+    if (!body?.forceRefresh && !customNote && !refinementInstruction) {
       const cachedRows = await this.db.query<any[]>(
         `SELECT mime_type, image_base64, model FROM crm_event_greeting_cards WHERE cache_key = ? LIMIT 1`,
         [cacheKey],
@@ -934,6 +1046,7 @@ export class EventsService {
           cached: true,
           cache_key: cacheKey,
           image_data_url: `data:${cachedRows[0].mime_type};base64,${cachedRows[0].image_base64}`,
+          concept: body?.previousConcept || undefined,
           model: cachedRows[0].model,
           quota,
         };
@@ -941,15 +1054,15 @@ export class EventsService {
     }
 
     const quota = await this.getGreetingCardQuota(user);
-    if (quota.user_remaining <= 0) {
+    if (quota.org_remaining <= 0) {
       throw new HttpException(
-        `Daily image generation limit reached (${quota.user_limit}/${quota.user_limit} used today). You can still edit the text on existing cards or try again tomorrow.`,
+        `Daily organization limit reached (${quota.org_limit}/${quota.org_limit} images used today). You can still edit text on existing cards or try again tomorrow.`,
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-    if (quota.org_remaining <= 0) {
+    if (quota.user_remaining <= 0) {
       throw new HttpException(
-        `Organization daily image generation cap reached (${quota.org_limit}/day). Please reuse a cached card or try again tomorrow.`,
+        `Your daily image limit is reached (${quota.user_limit}/${quota.user_limit} used today). You can still edit text on existing cards or try again tomorrow.`,
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
@@ -958,21 +1071,40 @@ export class EventsService {
     if (!apiKey) {
       throw new BadRequestException('Gemini API key is not configured on the server.');
     }
-    const model = process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-lite-image';
+    const model = process.env.GEMINI_IMAGE_MODEL || 'gemini-3-pro-image';
 
-    const styleInstruction =
-      style === 'brand_twist'
-        ? `Creative Direction: Rich, agency-grade B2B greeting artwork celebrating "${eventTitle}"${country ? ` (${country})` : ''}, subtly weaving in natural rubber-tree leaves, perforated natural cream latex foam texture, or an ocean export theme where fitting, using authentic festive colors.`
-        : `Creative Direction: Rich, agency-grade festive greeting artwork celebrating "${eventTitle}"${country ? ` (${country})` : ''} using authentic, vibrant cultural colors and iconic festive visual motifs.`;
+    let concept = String(body?.previousConcept || '').trim();
+    const requestParts: any[] = [];
 
-    const prompt = [
-      styleInstruction,
-      `Composition: ${aspectRatio === '16:9' ? 'Wide horizontal 16:9 email banner' : 'Square 1:1 postcard'} with clean visual breathing room near the top-left and bottom-right corners so a headline and brand logo can be overlaid cleanly.`,
-      customNote ? `Extra creative note: ${customNote}` : '',
-      `CRITICAL RULES: Strictly NO text, NO words, NO letters, NO numbers, NO logos, NO watermarks anywhere in the image. Pure clean illustration/photography only.`,
-    ]
-      .filter(Boolean)
-      .join(' ');
+    if (refinementInstruction && body?.previousImageDataUrl) {
+      const match = String(body.previousImageDataUrl).match(/^data:([^;]+);base64,(.+)$/);
+      if (match) {
+        requestParts.push({
+          inlineData: { mimeType: match[1], data: match[2] },
+        });
+      }
+      requestParts.push({
+        text: [
+          `Refine this luxury B2B holiday greeting card image according to the user's instruction: "${refinementInstruction}".`,
+          `Keep the minimalist, agency-grade studio photography aesthetic, clean editorial holiday typography, and uncluttered negative space in the bottom-right corner.`,
+          `CRITICAL: Strictly NO company logo, NO brand name "Earthfoam", and NO watermarks anywhere in the image.`,
+        ].join(' '),
+      });
+      concept = concept
+        ? `${concept} (Refined: ${refinementInstruction})`
+        : `Refined: ${refinementInstruction}`;
+    } else {
+      const directed = await this.createArtDirectorPrompt({
+        apiKey,
+        eventTitle: eventTitle || 'Holiday Greetings',
+        country,
+        style,
+        aspectRatio,
+        customNote,
+      });
+      concept = directed.concept;
+      requestParts.push({ text: directed.imagePrompt });
+    }
 
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model,
@@ -985,7 +1117,7 @@ export class EventsService {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          contents: [{ role: 'user', parts: requestParts }],
           generationConfig: {
             responseModalities: ['IMAGE'],
           },
@@ -1024,7 +1156,16 @@ export class EventsService {
          model = VALUES(model),
          created_by = VALUES(created_by),
          created_at = CURRENT_TIMESTAMP`,
-      [cacheKey, eventTitle.slice(0, 200), style, aspectRatio, mimeType, imageBase64, model, user.id],
+      [
+        cacheKey,
+        (eventTitle || 'Holiday').slice(0, 200),
+        style,
+        aspectRatio,
+        mimeType,
+        imageBase64,
+        model,
+        user.id,
+      ],
     );
 
     await this.db.execute(
@@ -1038,6 +1179,7 @@ export class EventsService {
       cached: false,
       cache_key: cacheKey,
       image_data_url: `data:${mimeType};base64,${imageBase64}`,
+      concept,
       model,
       quota: updatedQuota,
     };

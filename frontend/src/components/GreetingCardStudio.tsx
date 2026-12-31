@@ -56,27 +56,6 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
-function wrapLines(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number,
-): string[] {
-  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
-  const lines: string[] = [];
-  let current = '';
-  for (const w of words) {
-    const test = current ? `${current} ${w}` : w;
-    if (ctx.measureText(test).width <= maxWidth) {
-      current = test;
-    } else {
-      if (current) lines.push(current);
-      current = w;
-    }
-  }
-  if (current) lines.push(current);
-  return lines;
-}
-
 export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   eventTitle,
   country,
@@ -87,15 +66,14 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   const [style, setStyle] = useState<CardStyle>('cultural');
   const [aspectRatio, setAspectRatio] = useState<CardAspect>('1:1');
   const [customNote, setCustomNote] = useState('');
-  const [headline, setHeadline] = useState('');
-  const [subtitle, setSubtitle] = useState('From all of us at Earthfoam');
-  const [bottomCaption, setBottomCaption] = useState('');
   const [logoCorner, setLogoCorner] = useState<LogoCorner>('bottom-right');
   const [logoBackdrop, setLogoBackdrop] = useState<LogoBackdrop>('pill');
 
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState('');
   const [bgDataUrl, setBgDataUrl] = useState<string | null>(null);
+  const [concept, setConcept] = useState('');
+  const [refineNote, setRefineNote] = useState('');
   const [isCached, setIsCached] = useState(false);
   const [quota, setQuota] = useState<QuotaInfo | null>(null);
 
@@ -105,13 +83,6 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const logoImgRef = useRef<HTMLImageElement | null>(null);
   const bgImgRef = useRef<HTMLImageElement | null>(null);
-
-  useEffect(() => {
-    const clean = String(eventTitle || '').trim();
-    if (clean && !headline) {
-      setHeadline(`Warm Wishes for ${clean}`);
-    }
-  }, [eventTitle]);
 
   useEffect(() => {
     if (!open) return;
@@ -163,11 +134,10 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
     ctx.fillRect(0, 0, W, H);
 
     const pad = aspectRatio === '16:9' ? 28 : 44;
-    const captionSpace = bottomCaption.trim() ? (aspectRatio === '16:9' ? 56 : 86) : 0;
     const artX = pad;
     const artY = pad;
     const artW = W - pad * 2;
-    const artH = H - pad * 2 - captionSpace;
+    const artH = H - pad * 2;
 
     // 2. Rounded-corner artwork clip
     ctx.save();
@@ -192,43 +162,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
     }
     ctx.drawImage(bgImg, drawX, drawY, drawW, drawH);
 
-    // Subtle top-left gradient scrim for crisp white headline legibility
-    if (headline.trim() || subtitle.trim()) {
-      const grad = ctx.createLinearGradient(artX, artY, artX, artY + artH * 0.48);
-      grad.addColorStop(0, 'rgba(15, 23, 42, 0.62)');
-      grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(artX, artY, artW, artH * 0.48);
-    }
-
-    // 3. Headline & Subtitle
-    const textPad = aspectRatio === '16:9' ? 38 : 48;
-    const textMaxW = artW * 0.68;
-    let curY = artY + textPad + 42;
-
-    if (headline.trim()) {
-      ctx.font = `800 ${aspectRatio === '16:9' ? 42 : 52}px Manrope, system-ui, sans-serif`;
-      ctx.fillStyle = '#FFFFFF';
-      ctx.shadowColor = 'rgba(0,0,0,0.35)';
-      ctx.shadowBlur = 12;
-      const lines = wrapLines(ctx, headline, textMaxW);
-      for (const line of lines.slice(0, 3)) {
-        ctx.fillText(line, artX + textPad, curY);
-        curY += aspectRatio === '16:9' ? 50 : 60;
-      }
-      ctx.shadowBlur = 0;
-    }
-
-    if (subtitle.trim()) {
-      ctx.font = `600 ${aspectRatio === '16:9' ? 20 : 24}px Manrope, system-ui, sans-serif`;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-      ctx.shadowColor = 'rgba(0,0,0,0.35)';
-      ctx.shadowBlur = 8;
-      ctx.fillText(subtitle.trim(), artX + textPad, curY + 4);
-      ctx.shadowBlur = 0;
-    }
-
-    // 4. Pixel-perfect Earthfoam Logo Overlay
+    // 3. Pixel-perfect Earthfoam Logo Overlay
     const logoImg = logoImgRef.current;
     if (logoImg) {
       const targetLogoH = aspectRatio === '16:9' ? 44 : 54;
@@ -267,24 +201,15 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
     }
 
     ctx.restore();
-
-    // 5. Optional Bottom Caption inside the Cream Frame
-    if (bottomCaption.trim()) {
-      ctx.font = `600 ${aspectRatio === '16:9' ? 20 : 24}px Georgia, serif`;
-      ctx.fillStyle = '#1F2937';
-      ctx.textAlign = 'center';
-      const capY = artY + artH + (aspectRatio === '16:9' ? 40 : 54);
-      ctx.fillText(bottomCaption.trim(), W / 2, capY, W - pad * 2);
-      ctx.textAlign = 'left';
-    }
   };
 
   useEffect(() => {
     renderCanvas();
-  }, [headline, subtitle, bottomCaption, logoCorner, logoBackdrop, aspectRatio]);
+  }, [logoCorner, logoBackdrop, aspectRatio]);
 
-  const handleGenerate = async (forceRefresh = false) => {
+  const handleGenerate = async (opts?: { forceRefresh?: boolean; refinement?: string }) => {
     const titleToUse = String(eventTitle || '').trim() || 'Holiday Greetings';
+    const refineText = String(opts?.refinement || '').trim();
     setGenerating(true);
     setError('');
     try {
@@ -294,14 +219,20 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
         style,
         aspectRatio,
         customNote: customNote.trim() || undefined,
-        forceRefresh,
+        forceRefresh: Boolean(opts?.forceRefresh),
+        ...(refineText && bgDataUrl
+          ? {
+              refinementInstruction: refineText,
+              previousImageDataUrl: bgDataUrl,
+              previousConcept: concept || undefined,
+            }
+          : {}),
       });
       setBgDataUrl(res.data.image_data_url);
+      if (res.data.concept) setConcept(res.data.concept);
       setIsCached(Boolean(res.data.cached));
       if (res.data.quota) setQuota(res.data.quota);
-      if (!headline.trim()) {
-        setHeadline(`Warm Wishes for ${titleToUse}`);
-      }
+      if (refineText) setRefineNote('');
     } catch (err: any) {
       setError(
         err?.response?.data?.message ||
@@ -380,7 +311,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
 
         {quota ? (
           <StatusChip
-            label={`${quota.user_remaining}/${quota.user_limit} images left today`}
+            label={`${quota.user_remaining}/${quota.org_limit} images left today`}
             tone={quota.user_remaining > 0 ? 'neutral' : 'warning'}
           />
         ) : null}
@@ -438,7 +369,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
                   variant="outlined"
                   size="sm"
                   disabled={generating || (quota ? quota.user_remaining <= 0 : false)}
-                  onClick={() => handleGenerate(true)}
+                  onClick={() => handleGenerate({ forceRefresh: true })}
                 >
                   <RefreshCw className={`w-3 h-3 ${generating ? 'animate-spin' : ''}`} />
                   Regenerate
@@ -448,12 +379,12 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
                 variant="tonal"
                 size="sm"
                 disabled={generating || !String(eventTitle || '').trim()}
-                onClick={() => handleGenerate(false)}
+                onClick={() => handleGenerate({ forceRefresh: false })}
               >
                 {generating ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    Creating Art...
+                    Art Directing...
                   </>
                 ) : (
                   <>
@@ -492,44 +423,53 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
                     className="w-full h-auto rounded-lg block"
                   />
                 </div>
+                {concept ? (
+                  <div className="text-[11px] text-body bg-surface-subtle rounded-lg px-2.5 py-1.5 border border-border-subtle">
+                    <span className="font-bold text-ink">Art Direction:</span> {concept}
+                  </div>
+                ) : null}
                 {isCached ? (
                   <div className="text-[10px] text-muted">
                     Loaded from shared holiday cache ($0 cost · quota unchanged).
                   </div>
                 ) : null}
+
+                {/* Conversational Image Refinement */}
+                <div className="flex items-center gap-1.5 pt-1">
+                  <input
+                    value={refineNote}
+                    onChange={(e) => setRefineNote(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === 'Enter' &&
+                        refineNote.trim() &&
+                        !generating &&
+                        !(quota && quota.user_remaining <= 0)
+                      ) {
+                        e.preventDefault();
+                        handleGenerate({ refinement: refineNote });
+                      }
+                    }}
+                    placeholder="Refine this image (e.g. darker matte background, add rubber-tree leaves, warmer lighting)..."
+                    className="flex-1 h-8 rounded-lg border border-border px-2.5 text-xs bg-white focus:outline-none focus:border-brand"
+                  />
+                  <Button
+                    variant="outlined"
+                    size="sm"
+                    disabled={
+                      generating ||
+                      !refineNote.trim() ||
+                      (quota ? quota.user_remaining <= 0 : false)
+                    }
+                    onClick={() => handleGenerate({ refinement: refineNote })}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Refine Image
+                  </Button>
+                </div>
               </div>
 
               <div className={embedded ? 'space-y-2' : 'md:col-span-5 space-y-2'}>
-                <div>
-                  <label className="text-[11px] font-bold text-ink block mb-0.5">
-                    Headline (Live Edit)
-                  </label>
-                  <input
-                    value={headline}
-                    onChange={(e) => setHeadline(e.target.value)}
-                    className="w-full h-7 rounded-lg border border-border px-2 text-xs bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold text-ink block mb-0.5">Subtitle</label>
-                  <input
-                    value={subtitle}
-                    onChange={(e) => setSubtitle(e.target.value)}
-                    className="w-full h-7 rounded-lg border border-border px-2 text-xs bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold text-ink block mb-0.5">
-                    Frame Footer Caption (Optional)
-                  </label>
-                  <input
-                    value={bottomCaption}
-                    onChange={(e) => setBottomCaption(e.target.value)}
-                    placeholder="e.g. Earthfoam wishes you & your family joy!"
-                    className="w-full h-7 rounded-lg border border-border px-2 text-xs bg-white"
-                  />
-                </div>
-
                 <div className="grid grid-cols-2 gap-1.5">
                   <div>
                     <label className="text-[10px] font-bold text-muted block mb-0.5">

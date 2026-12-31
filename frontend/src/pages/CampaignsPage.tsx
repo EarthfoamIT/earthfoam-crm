@@ -64,6 +64,7 @@ export const CampaignsPage: React.FC = () => {
     () => searchParams.get('event') || searchParams.get('subject') || '',
   );
   const [greetingTone, setGreetingTone] = useState<'warm' | 'formal' | 'short'>('warm');
+  const [greetingRefinement, setGreetingRefinement] = useState('');
   const [generatingGreeting, setGeneratingGreeting] = useState(false);
   const [greetingError, setGreetingError] = useState('');
   const [copiedSubject, setCopiedSubject] = useState(false);
@@ -77,19 +78,28 @@ export const CampaignsPage: React.FC = () => {
     return (tmp.textContent || tmp.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
   };
 
-  const handleGenerateGreeting = async () => {
-    if (!greetingEvent.trim()) return;
+  const handleGenerateGreeting = async (refinement?: string) => {
+    const refineText = String(refinement || '').trim();
+    if (!greetingEvent.trim() && !refineText) return;
     setGeneratingGreeting(true);
     setGreetingError('');
     try {
       const res = await api.post('/events/generate-greeting', {
-        eventTitle: greetingEvent.trim(),
+        eventTitle: greetingEvent.trim() || subject.trim() || 'Holiday Greetings',
         country: selectedCountries.join(', ') || undefined,
         tone: greetingTone,
         customerType: selectedTypes.join(', ') || undefined,
+        ...(refineText
+          ? {
+              currentSubject: subject,
+              currentBodyText: htmlToPlainText(bodyHtml),
+              refinementInstruction: refineText,
+            }
+          : {}),
       });
       if (res.data?.subject) setSubject(res.data.subject);
       if (res.data?.body_html) setBodyHtml(res.data.body_html);
+      if (refineText) setGreetingRefinement('');
     } catch (err: any) {
       setGreetingError(
         err?.response?.data?.message || 'Failed to generate greeting with AI.',
@@ -753,12 +763,12 @@ export const CampaignsPage: React.FC = () => {
                     variant="tonal"
                     size="sm"
                     disabled={generatingGreeting || !greetingEvent.trim()}
-                    onClick={handleGenerateGreeting}
+                    onClick={() => handleGenerateGreeting()}
                   >
                     {generatingGreeting ? (
                       <>
                         <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        Generating...
+                        Working...
                       </>
                     ) : (
                       <>
@@ -766,6 +776,31 @@ export const CampaignsPage: React.FC = () => {
                         Generate Greeting
                       </>
                     )}
+                  </Button>
+                </div>
+
+                {/* Conversational Refine with AI */}
+                <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-brand/20">
+                  <input
+                    value={greetingRefinement}
+                    onChange={(e) => setGreetingRefinement(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && greetingRefinement.trim() && !generatingGreeting) {
+                        e.preventDefault();
+                        handleGenerateGreeting(greetingRefinement);
+                      }
+                    }}
+                    placeholder="Refine with AI (e.g. mention GOLS organic latex pillows, add factory dates, make shorter)..."
+                    className="flex-1 min-w-[200px] h-8 rounded-lg border border-border px-2.5 text-xs bg-white focus:outline-none focus:border-brand"
+                  />
+                  <Button
+                    variant="outlined"
+                    size="sm"
+                    disabled={generatingGreeting || !greetingRefinement.trim()}
+                    onClick={() => handleGenerateGreeting(greetingRefinement)}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${generatingGreeting ? 'animate-spin' : ''}`} />
+                    Refine
                   </Button>
                 </div>
                 {greetingError ? (
