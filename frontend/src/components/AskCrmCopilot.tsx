@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Building2,
+  Check,
   CheckSquare,
+  Copy,
   Inbox,
   Kanban,
   Send,
@@ -14,6 +17,32 @@ import {
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Button, StatusChip } from '@/components/ui';
+
+interface CopilotKpi {
+  label: string;
+  value: string;
+  sub?: string | null;
+  tone?: 'brand' | 'success' | 'warning' | 'danger' | 'neutral';
+}
+
+interface CopilotChartItem {
+  label: string;
+  value: number;
+  display_value: string;
+  sub?: string | null;
+  route?: string | null;
+}
+
+interface CopilotChart {
+  title: string;
+  items: CopilotChartItem[];
+}
+
+interface CopilotCallout {
+  title: string;
+  text: string;
+  tone: 'info' | 'warning' | 'success';
+}
 
 interface CopilotRecord {
   type: 'COMPANY' | 'OPPORTUNITY' | 'EMAIL' | 'TASK';
@@ -29,6 +58,11 @@ interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  headline?: string;
+  kpis?: CopilotKpi[];
+  chart?: CopilotChart | null;
+  bullets?: string[];
+  callout?: CopilotCallout | null;
   records?: CopilotRecord[];
   follow_ups?: string[];
   error?: boolean;
@@ -63,6 +97,32 @@ function recordIcon(type: CopilotRecord['type']) {
   }
 }
 
+function kpiToneClasses(tone?: string) {
+  switch (tone) {
+    case 'brand':
+      return 'bg-brand-bg/50 border-brand/25 text-brand-text';
+    case 'success':
+      return 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]';
+    case 'warning':
+      return 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]';
+    case 'danger':
+      return 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]';
+    default:
+      return 'bg-white border-border-subtle text-ink';
+  }
+}
+
+function calloutToneClasses(tone?: string) {
+  switch (tone) {
+    case 'warning':
+      return 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]';
+    case 'success':
+      return 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]';
+    default:
+      return 'bg-[#F0F9FF] border-[#BAE6FD] text-[#075985]';
+  }
+}
+
 export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = ({
   open,
   onClose,
@@ -72,6 +132,7 @@ export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = (
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -98,6 +159,37 @@ export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = (
 
   if (!open) return null;
 
+  const copyMessageSummary = async (m: ChatMessage) => {
+    const lines: string[] = [];
+    if (m.headline || m.text) lines.push(m.headline || m.text);
+    if (m.kpis && m.kpis.length > 0) {
+      lines.push('');
+      lines.push(m.kpis.map((k) => `${k.label}: ${k.value}${k.sub ? ` (${k.sub})` : ''}`).join(' | '));
+    }
+    if (m.chart && m.chart.items.length > 0) {
+      lines.push('');
+      lines.push(m.chart.title);
+      m.chart.items.forEach((i) =>
+        lines.push(`- ${i.label}: ${i.display_value}${i.sub ? ` (${i.sub})` : ''}`),
+      );
+    }
+    if (m.bullets && m.bullets.length > 0) {
+      lines.push('');
+      m.bullets.forEach((b) => lines.push(`• ${b}`));
+    }
+    if (m.callout) {
+      lines.push('');
+      lines.push(`${m.callout.title}: ${m.callout.text}`);
+    }
+    try {
+      await navigator.clipboard.writeText(lines.join('\n').trim());
+      setCopiedId(m.id);
+      setTimeout(() => setCopiedId((curr) => (curr === m.id ? null : curr)), 1800);
+    } catch {
+      // ignore clipboard failures
+    }
+  };
+
   const submitQuestion = async (rawQuestion: string) => {
     const question = rawQuestion.trim();
     if (!question || loading) return;
@@ -110,7 +202,7 @@ export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = (
 
     const historyPayload = messages.slice(-4).map((m) => ({
       role: m.role,
-      text: m.text,
+      text: m.headline || m.text,
     }));
 
     setMessages((prev) => [...prev, userMsg]);
@@ -127,7 +219,12 @@ export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = (
       const assistantMsg: ChatMessage = {
         id: `a-${Date.now()}`,
         role: 'assistant',
-        text: data.answer || 'Here is what I found.',
+        text: data.answer || data.headline || 'Here is what I found.',
+        headline: data.headline || data.answer,
+        kpis: Array.isArray(data.kpis) ? data.kpis : [],
+        chart: data.chart || null,
+        bullets: Array.isArray(data.bullets) ? data.bullets : [],
+        callout: data.callout || null,
         records: Array.isArray(data.records) ? data.records : [],
         follow_ups: Array.isArray(data.follow_ups) ? data.follow_ups : [],
       };
@@ -153,7 +250,7 @@ export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = (
     <div className="fixed inset-0 z-50 flex justify-end">
       <div className="fixed inset-0 bg-black/30 backdrop-blur-[1px]" onClick={onClose} />
 
-      <div className="relative z-10 w-full max-w-lg bg-white h-full shadow-2xl border-l border-border-subtle flex flex-col">
+      <div className="relative z-10 w-full max-w-xl bg-white h-full shadow-2xl border-l border-border-subtle flex flex-col">
         {/* Header */}
         <div className="px-4 py-3 border-b border-border-subtle flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -163,7 +260,7 @@ export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = (
             <div className="min-w-0">
               <h2 className="text-sm font-extrabold text-ink truncate">Ask Earthfoam CRM</h2>
               <p className="text-[11px] text-muted truncate">
-                Plain-English search across your visible accounts, deals & emails
+                Executive insights, breakdowns & direct drilldowns
               </p>
             </div>
           </div>
@@ -198,7 +295,7 @@ export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = (
               <div className="rounded-xl bg-brand-bg/40 border border-brand/20 p-3 space-y-1">
                 <div className="text-xs font-bold text-ink">Try asking a question</div>
                 <p className="text-[11px] text-muted">
-                  Copilot respects your team & country visibility and links straight to matching records.
+                  Copilot respects your team & country visibility and renders KPIs, charts, and clickable records.
                 </p>
               </div>
               <div className="space-y-1.5">
@@ -226,16 +323,165 @@ export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = (
               ) : (
                 <div key={m.id} className="space-y-2">
                   <div
-                    className={`rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs border ${
+                    className={`rounded-2xl rounded-bl-sm p-3.5 text-xs border space-y-3 ${
                       m.error
                         ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
                         : 'bg-surface-subtle border-border-subtle text-ink'
                     }`}
                   >
-                    <div className="whitespace-pre-line leading-relaxed">{m.text}</div>
+                    {/* Headline + Copy button */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="font-bold text-ink leading-snug">
+                        {m.headline || m.text}
+                      </div>
+                      {!m.error && (
+                        <button
+                          type="button"
+                          onClick={() => copyMessageSummary(m)}
+                          title="Copy summary"
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-border-subtle text-[10px] font-semibold text-muted hover:text-ink transition-colors"
+                        >
+                          {copiedId === m.id ? (
+                            <>
+                              <Check className="w-3 h-3 text-[#166534]" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              Copy
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
 
+                    {/* KPI Strip */}
+                    {m.kpis && m.kpis.length > 0 && (
+                      <div
+                        className={`grid gap-2 ${
+                          m.kpis.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
+                        }`}
+                      >
+                        {m.kpis.map((k, idx) => (
+                          <div
+                            key={`${m.id}-kpi-${idx}`}
+                            className={`rounded-xl border px-2.5 py-2 ${kpiToneClasses(k.tone)}`}
+                          >
+                            <div className="text-[10px] font-bold uppercase tracking-wider opacity-75 truncate">
+                              {k.label}
+                            </div>
+                            <div className="text-sm font-extrabold leading-tight mt-0.5 truncate">
+                              {k.value}
+                            </div>
+                            {k.sub && (
+                              <div className="text-[10px] opacity-75 truncate mt-0.5">{k.sub}</div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Inline Horizontal Bar Chart */}
+                    {m.chart && m.chart.items.length > 0 && (() => {
+                      const maxVal = Math.max(
+                        1,
+                        ...m.chart.items.map((item) => Math.abs(Number(item.value) || 0)),
+                      );
+                      return (
+                        <div className="rounded-xl bg-white border border-border-subtle p-3 space-y-2">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-muted">
+                            {m.chart.title}
+                          </div>
+                          <div className="space-y-2">
+                            {m.chart.items.map((item, idx) => {
+                              const pct = Math.min(
+                                100,
+                                Math.max(
+                                  Number(item.value) > 0 ? 6 : 0,
+                                  Math.round((Math.abs(Number(item.value) || 0) / maxVal) * 100),
+                                ),
+                              );
+                              const content = (
+                                <div className="space-y-1 w-full">
+                                  <div className="flex items-baseline justify-between gap-2">
+                                    <div className="min-w-0 flex items-baseline gap-1.5 flex-wrap">
+                                      <span className="text-xs font-bold text-ink">
+                                        {item.label}
+                                      </span>
+                                      {item.sub && (
+                                        <span className="text-[10px] text-muted">{item.sub}</span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <span className="text-xs font-extrabold text-ink">
+                                        {item.display_value}
+                                      </span>
+                                      {item.route && (
+                                        <ArrowUpRight className="w-3 h-3 text-muted" />
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="h-1.5 w-full rounded-full bg-surface-muted overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full bg-brand-solid transition-all"
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              );
+
+                              return item.route ? (
+                                <button
+                                  key={`${m.id}-bar-${idx}`}
+                                  type="button"
+                                  onClick={() => {
+                                    onClose();
+                                    navigate(item.route!);
+                                  }}
+                                  className="w-full text-left rounded-lg p-1 -m-1 hover:bg-surface-subtle transition-colors"
+                                >
+                                  {content}
+                                </button>
+                              ) : (
+                                <div key={`${m.id}-bar-${idx}`}>{content}</div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Tight Bullets */}
+                    {m.bullets && m.bullets.length > 0 && (
+                      <ul className="space-y-1 text-xs text-body">
+                        {m.bullets.map((b, idx) => (
+                          <li key={`${m.id}-b-${idx}`} className="flex items-start gap-2">
+                            <span className="text-brand-text font-bold mt-0.5">•</span>
+                            <span>{b}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {/* Callout Insight */}
+                    {m.callout && (
+                      <div
+                        className={`rounded-xl border px-3 py-2 flex items-start gap-2 ${calloutToneClasses(
+                          m.callout.tone,
+                        )}`}
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <span className="font-bold">{m.callout.title}: </span>
+                          <span>{m.callout.text}</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Matching Records */}
                     {m.records && m.records.length > 0 && (
-                      <div className="mt-2.5 pt-2.5 border-t border-border-subtle space-y-1.5">
+                      <div className="pt-2 border-t border-border-subtle space-y-1.5">
                         <div className="text-[10px] font-bold uppercase tracking-wider text-muted">
                           Matching Records
                         </div>
@@ -271,8 +517,9 @@ export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = (
                       </div>
                     )}
 
+                    {/* Follow-up Chips */}
                     {m.follow_ups && m.follow_ups.length > 0 && (
-                      <div className="mt-2.5 pt-2 border-t border-border-subtle flex flex-wrap gap-1.5">
+                      <div className="pt-2 border-t border-border-subtle flex flex-wrap gap-1.5">
                         {m.follow_ups.map((f) => (
                           <button
                             key={f}

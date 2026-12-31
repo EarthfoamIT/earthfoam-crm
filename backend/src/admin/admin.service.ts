@@ -1508,12 +1508,27 @@ ${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}User question:
       ),
     );
 
-    const synthPrompt = `You are Earthfoam CRM Copilot, a sharp, concise assistant for ${user.full_name || 'the user'} (${user.role}).
-Answer the user's question using ONLY the retrieved CRM records below. Never invent company names, deals, emails, or dollar figures. If no matching records were found, state that clearly.
+    const synthPrompt = `You are Earthfoam CRM Copilot, an executive sales & BI assistant for ${user.full_name || 'the user'} (${user.role}).
+Present the answer as a crisp, visual executive card using ONLY the retrieved CRM data below. Never write long paragraphs or invent numbers/companies.
 
 Return JSON ONLY matching this exact schema:
 {
-  "answer": "Concise 2-5 sentence plain-English answer (short '-' bullets are great when listing items)",
+  "headline": "1 crisp executive takeaway sentence (max 18 words, no fluff)",
+  "kpis": [
+    { "label": "Pipeline", "value": "$500K", "sub": "25 open deals", "tone": "brand" }
+  ],
+  "chart": {
+    "title": "Optional breakdown title (e.g. Pipeline & Accounts by Region)",
+    "items": [
+      { "label": "Northern America", "value": 500000, "display_value": "$500K", "sub": "115 companies · 25 deals", "region": "Northern America", "country": null }
+    ]
+  },
+  "bullets": ["2-3 tight scannable bullets (max 16 words each)"],
+  "callout": {
+    "title": "Key Insight",
+    "text": "1 short sentence highlighting the biggest gap, risk, or opportunity",
+    "tone": "warning"
+  },
   "records": [
     {
       "type": "COMPANY",
@@ -1527,10 +1542,12 @@ Return JSON ONLY matching this exact schema:
   "follow_ups": ["2-3 short suggested follow-up questions"]
 }
 
-Rules for records:
-- Include up to 8 most relevant records from the retrieved data so the user can click straight into them.
-- "type" must be one of: "COMPANY", "OPPORTUNITY", "EMAIL", "TASK".
-- Always copy the exact numeric "id" and "company_id" from the retrieved data.
+Rules:
+- Never write long prose paragraphs. Keep "headline" to 1 sentence and "bullets" to 2-3 tight facts (or [] if "chart" + "records" already cover it).
+- Include 2-4 "kpis" whenever numeric totals/counts exist. "tone" must be one of: "brand", "success", "warning", "danger", "neutral".
+- Include "chart" whenever comparing regions, countries, close months, or stages (up to 6 items). "value" must be numeric for bar sizing; "display_value" is formatted cleanly (e.g. "$500K" or "334"). Set "chart": null when not comparing categories.
+- Include "callout" ("tone": "info" | "warning" | "success") only when there is a notable gap, risk, or win; otherwise null.
+- Include up to 8 most relevant "records" with exact numeric "id" and "company_id" from the retrieved data ("type": "COMPANY" | "OPPORTUNITY" | "EMAIL" | "TASK").
 
 ${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}User question: ${question}
 
@@ -1538,6 +1555,65 @@ Retrieved CRM data:
 ${JSON.stringify(toolResults)}`;
 
     const synthesized = await this.callGeminiJson<any>(synthPrompt, 0.2);
+
+    const headline = String(
+      synthesized?.headline || synthesized?.answer || 'Here is what I found in your CRM.',
+    ).trim();
+
+    const allowedTones = new Set(['brand', 'success', 'warning', 'danger', 'neutral']);
+    const kpis = Array.isArray(synthesized?.kpis)
+      ? synthesized.kpis
+          .slice(0, 4)
+          .map((k: any) => ({
+            label: String(k?.label || '').trim(),
+            value: String(k?.value ?? '').trim(),
+            sub: k?.sub ? String(k.sub).trim() : null,
+            tone: allowedTones.has(String(k?.tone || '').toLowerCase())
+              ? String(k.tone).toLowerCase()
+              : 'neutral',
+          }))
+          .filter((k: any) => k.label && k.value)
+      : [];
+
+    const rawChart = synthesized?.chart;
+    const chart =
+      rawChart && Array.isArray(rawChart.items) && rawChart.items.length > 0
+        ? {
+            title: String(rawChart.title || 'Breakdown').trim(),
+            items: rawChart.items.slice(0, 6).map((item: any) => {
+              const region = item?.region ? String(item.region).trim() : null;
+              const country = item?.country ? String(item.country).trim() : null;
+              const route = country
+                ? `/companies?country=${encodeURIComponent(country)}`
+                : region
+                  ? `/companies?region=${encodeURIComponent(region)}`
+                  : null;
+              return {
+                label: String(item?.label || '').trim(),
+                value: Number(item?.value) || 0,
+                display_value: String(item?.display_value ?? item?.value ?? '').trim(),
+                sub: item?.sub ? String(item.sub).trim() : null,
+                route,
+              };
+            }),
+          }
+        : null;
+
+    const bullets = Array.isArray(synthesized?.bullets)
+      ? synthesized.bullets.map((x: any) => String(x)).filter(Boolean).slice(0, 4)
+      : [];
+
+    const rawCallout = synthesized?.callout;
+    const callout =
+      rawCallout && rawCallout.text
+        ? {
+            title: String(rawCallout.title || 'Key Insight').trim(),
+            text: String(rawCallout.text).trim(),
+            tone: ['info', 'warning', 'success'].includes(String(rawCallout.tone || '').toLowerCase())
+              ? String(rawCallout.tone).toLowerCase()
+              : 'info',
+          }
+        : null;
 
     const rawRecords = Array.isArray(synthesized?.records) ? synthesized.records.slice(0, 8) : [];
     const records = rawRecords.map((r: any) => {
@@ -1571,8 +1647,15 @@ ${JSON.stringify(toolResults)}`;
       };
     });
 
+    const answer = [headline, ...bullets.map((b: string) => `- ${b}`)].filter(Boolean).join('\n');
+
     return {
-      answer: String(synthesized?.answer || 'Here is what I found in your CRM.').trim(),
+      answer,
+      headline,
+      kpis,
+      chart,
+      bullets,
+      callout,
       records,
       follow_ups: Array.isArray(synthesized?.follow_ups)
         ? synthesized.follow_ups.map((x: any) => String(x)).filter(Boolean).slice(0, 3)
