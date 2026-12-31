@@ -280,14 +280,29 @@ export const DashboardPage: React.FC = () => {
                     : `${cList.slice(0, 2).join(', ')} +${cList.length - 2}`;
               const [, mStr, dStr] = String(ev.event_date || '').split('-');
               const monthShort = MONTH_NAMES[Number(mStr) - 1]?.toUpperCase() || mStr;
+              const isIntl = ev.category === 'INTERNATIONAL';
               return (
                 <div
                   key={ev.event_key}
-                  className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2.5"
+                  className={`p-2.5 rounded-xl border flex items-center justify-between gap-2.5 ${
+                    isIntl
+                      ? 'bg-[#F0F9FF] border-[#0284C7]/35'
+                      : 'bg-surface-subtle border-border-subtle'
+                  }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-10 h-10 rounded-lg bg-white border border-border-subtle flex flex-col items-center justify-center shrink-0">
-                      <span className="text-[9px] font-extrabold tracking-wider text-brand-text uppercase leading-none">
+                    <div
+                      className={`w-10 h-10 rounded-lg border flex flex-col items-center justify-center shrink-0 ${
+                        isIntl
+                          ? 'bg-[#E0F2FE] border-[#0284C7]/25'
+                          : 'bg-white border-border-subtle'
+                      }`}
+                    >
+                      <span
+                        className={`text-[9px] font-extrabold tracking-wider uppercase leading-none ${
+                          isIntl ? 'text-[#075985]' : 'text-brand-text'
+                        }`}
+                      >
                         {monthShort}
                       </span>
                       <span className="text-xs font-extrabold text-ink leading-tight">
@@ -295,8 +310,9 @@ export const DashboardPage: React.FC = () => {
                       </span>
                     </div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-xs font-bold text-ink truncate">{ev.title}</span>
+                        {isIntl ? <StatusChip label="Global Campaign" tone="info" /> : null}
                         <StatusChip
                           label={ev.days_until <= 0 ? 'Today' : `In ${ev.days_until}d`}
                           tone={ev.days_until <= 7 ? 'brand' : 'neutral'}

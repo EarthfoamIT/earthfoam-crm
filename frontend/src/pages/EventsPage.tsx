@@ -327,16 +327,31 @@ export const EventsPage: React.FC = () => {
                   const monthShort = SHORT_MONTHS[Number(mStr) - 1] || mStr;
                   const meta = CATEGORY_META[ev.category] || CATEGORY_META.GREETING;
                   const countdown = formatCountdown(Number(ev.days_until || 0));
+                  const isIntl = ev.category === 'INTERNATIONAL';
 
                   return (
                     <div
                       key={ev.event_key}
-                      className="py-2.5 flex items-center justify-between gap-3 flex-wrap"
+                      className={`py-2.5 flex items-center justify-between gap-3 flex-wrap ${
+                        isIntl
+                          ? 'bg-[#F0F9FF]/80 border-l-4 border-l-[#0284C7] rounded-lg px-2.5 -mx-2.5'
+                          : ''
+                      }`}
                     >
                       <div className="flex items-center gap-3 min-w-0 flex-1">
                         {/* Date Tile */}
-                        <div className="w-11 h-11 rounded-xl bg-surface-subtle border border-border-subtle flex flex-col items-center justify-center shrink-0">
-                          <span className="text-[9px] font-extrabold tracking-wider text-brand-text uppercase leading-none">
+                        <div
+                          className={`w-11 h-11 rounded-xl border flex flex-col items-center justify-center shrink-0 ${
+                            isIntl
+                              ? 'bg-[#E0F2FE] border-[#0284C7]/25'
+                              : 'bg-surface-subtle border-border-subtle'
+                          }`}
+                        >
+                          <span
+                            className={`text-[9px] font-extrabold tracking-wider uppercase leading-none ${
+                              isIntl ? 'text-[#075985]' : 'text-brand-text'
+                            }`}
+                          >
                             {monthShort}
                           </span>
                           <span className="text-sm font-extrabold text-ink leading-tight">
@@ -349,6 +364,9 @@ export const EventsPage: React.FC = () => {
                             <span className="text-xs font-extrabold text-ink">{ev.title}</span>
                             <StatusChip label={countdown.label} tone={countdown.tone} />
                             <StatusChip label={meta.label} tone={meta.tone} />
+                            {isIntl ? (
+                              <StatusChip label="Global Campaign · Post" tone="info" />
+                            ) : null}
                           </div>
                           <div className="text-[11px] text-muted mt-0.5 flex items-center gap-2 flex-wrap">
                             {(() => {
