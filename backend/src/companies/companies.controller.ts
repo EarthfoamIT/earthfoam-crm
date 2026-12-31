@@ -97,9 +97,31 @@ export class CompaniesController {
   @Post('ai-prospects/search')
   searchAiProspects(
     @CurrentUser() user: CrmAuthUser,
-    @Body() body: { prompt: string; country?: string; count?: number },
+    @Body() body: { prompt: string; country?: string; count?: number; excludeExisting?: boolean },
   ) {
     return this.companies.searchAiProspects(user, body);
+  }
+
+  @RequirePermission('companies', 'VIEW')
+  @Post('ai-prospects/deep-dive')
+  deepDiveAiProspect(
+    @Body() body: { name: string; website?: string; country?: string; summary?: string },
+  ) {
+    return this.companies.deepDiveAiProspect(body);
+  }
+
+  @RequirePermission('companies', 'VIEW')
+  @Post('ai-prospects/export')
+  async exportAiProspects(
+    @Body() body: { prospects: any[]; searchPrompt?: string },
+    @Res() res: Response,
+  ) {
+    const buffer = await this.companies.exportAiProspectsExcel(body);
+    res.set({
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': 'attachment; filename="Earthfoam_AI_Prospects.xlsx"',
+    });
+    res.send(buffer);
   }
 
   @RequirePermission('companies', 'VIEW')

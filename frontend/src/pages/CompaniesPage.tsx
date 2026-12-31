@@ -787,6 +787,9 @@ export const CompaniesPage: React.FC = () => {
                     onClick={() => {
                       const p = new URLSearchParams();
                       if (detail.company.country) p.set('country', detail.company.country);
+                      if (companyEvents[0].title) {
+                        p.set('event', companyEvents[0].title);
+                      }
                       if (companyEvents[0].suggested_subject) {
                         p.set('subject', companyEvents[0].suggested_subject);
                       }

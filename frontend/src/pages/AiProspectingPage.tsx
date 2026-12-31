@@ -1,24 +1,31 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowUpRight,
+  Award,
   Check,
   ChevronDown,
   ChevronUp,
+  Compass,
   Copy,
+  Download,
   ExternalLink,
+  Eye,
   Globe,
   Mail,
+  Megaphone,
+  Newspaper,
   Plus,
   RefreshCw,
   Search,
   Sparkles,
+  Users,
 } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { canAccess } from '@/lib/permissions';
-import { Button, Card, Skeleton, StatusChip } from '@/components/ui';
+import { Button, Card, Skeleton, SlideOverDrawer, StatusChip } from '@/components/ui';
 
 interface AiProspect {
   name: string;
@@ -33,9 +40,29 @@ interface AiProspect {
   why_good_fit: string;
   recommended_products: string[];
   public_email: string | null;
+  source_title?: string | null;
+  source_url?: string | null;
   suggested_outreach: string;
   already_in_crm: boolean;
   existing_company_id: number | null;
+  existing_customer_type?: string | null;
+}
+
+interface DeepDiveResult {
+  name: string;
+  model?: string;
+  sources?: Array<{ title: string; url: string }>;
+  deep_dive: {
+    company_overview: string;
+    vision_mission: string;
+    recent_news: Array<{ headline: string; date: string; summary: string }>;
+    marketing_hooks: string[];
+    target_audience: string;
+    products_and_certifications: string[];
+    decision_maker_roles: string[];
+    earthfoam_pitch_strategy: string;
+    cold_outreach_draft: string;
+  };
 }
 
 const PRESET_QUERIES = [
@@ -58,6 +85,19 @@ function tierTone(tier?: string): 'success' | 'warning' | 'danger' | 'neutral' {
   }
 }
 
+function existingBadge(customerType?: string | null): {
+  label: string;
+  tone: 'success' | 'info' | 'warning';
+} {
+  if (customerType === 'CURRENT') {
+    return { label: 'Already Current Customer', tone: 'success' };
+  }
+  if (customerType === 'SAMPLE') {
+    return { label: 'Already Sample Customer', tone: 'info' };
+  }
+  return { label: 'Already Prospect in CRM', tone: 'warning' };
+}
+
 export const AiProspectingPage: React.FC = () => {
   const { user, division } = useAuth();
   const canEditCompanies = canAccess(user, 'companies', 'EDIT');
@@ -67,17 +107,33 @@ export const AiProspectingPage: React.FC = () => {
   const [prompt, setPrompt] = useState('');
   const [country, setCountry] = useState('');
   const [count, setCount] = useState<number>(8);
+  const [excludeExisting, setExcludeExisting] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchSummary, setSearchSummary] = useState<string | null>(null);
   const [prospects, setProspects] = useState<AiProspect[]>([]);
   const [sources, setSources] = useState<Array<{ title: string; url: string }>>([]);
 
+  // Post-search client filters & sorting
+  const [resultFilterText, setResultFilterText] = useState('');
+  const [tierFilter, setTierFilter] = useState<'ALL' | 'HIGH' | 'MEDIUM' | 'LOW'>('ALL');
+  const [crmFilter, setCrmFilter] = useState<'ALL' | 'NEW' | 'EXISTING'>('ALL');
+  const [sortBy, setSortBy] = useState<'score' | 'name'>('score');
+
   const [selectedIdx, setSelectedIdx] = useState<Record<number, boolean>>({});
   const [addingIdx, setAddingIdx] = useState<Record<number, boolean>>({});
   const [bulkAdding, setBulkAdding] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [openDraftIdx, setOpenDraftIdx] = useState<Record<number, boolean>>({});
-  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Deep-Dive SlideOverDrawer state + in-memory cache
+  const [drawerProspect, setDrawerProspect] = useState<{ idx: number; prospect: AiProspect } | null>(
+    null,
+  );
+  const [deepDiveLoading, setDeepDiveLoading] = useState(false);
+  const [deepDiveError, setDeepDiveError] = useState<string | null>(null);
+  const [deepDiveCache, setDeepDiveCache] = useState<Record<string, DeepDiveResult>>({});
 
   const runSearch = async (overridePrompt?: string) => {
     const q = (overridePrompt !== undefined ? overridePrompt : prompt).trim();
@@ -88,13 +144,17 @@ export const AiProspectingPage: React.FC = () => {
     setError(null);
     setSelectedIdx({});
     setOpenDraftIdx({});
-    setCopiedIdx(null);
+    setCopiedKey(null);
+    setResultFilterText('');
+    setTierFilter('ALL');
+    setCrmFilter('ALL');
 
     try {
       const res = await api.post('/companies/ai-prospects/search', {
         prompt: q,
         country: country.trim() || undefined,
         count,
+        excludeExisting,
       });
       setSearchSummary(res.data?.search_summary || null);
       setProspects(res.data?.prospects || []);
@@ -106,6 +166,31 @@ export const AiProspectingPage: React.FC = () => {
       );
     } finally {
       setLoading(false);
+    }
+  };
+
+  const openDeepDive = async (idx: number, prospect: AiProspect, forceRefresh = false) => {
+    setDrawerProspect({ idx, prospect });
+    setDeepDiveError(null);
+    const cacheKey = `${prospect.name.toLowerCase()}::${prospect.website || ''}`;
+    if (!forceRefresh && deepDiveCache[cacheKey]) {
+      return;
+    }
+    setDeepDiveLoading(true);
+    try {
+      const res = await api.post('/companies/ai-prospects/deep-dive', {
+        name: prospect.name,
+        website: prospect.website || undefined,
+        country: prospect.country || undefined,
+        summary: prospect.summary || undefined,
+      });
+      setDeepDiveCache((prev) => ({ ...prev, [cacheKey]: res.data }));
+    } catch (err: any) {
+      setDeepDiveError(
+        err?.response?.data?.message || 'Failed to run deep-dive research. Please try again.',
+      );
+    } finally {
+      setDeepDiveLoading(false);
     }
   };
 
@@ -143,27 +228,81 @@ export const AiProspectingPage: React.FC = () => {
       });
 
       const newId = Number(res.data?.id);
-      setProspects((prev) =>
-        prev.map((p, i) =>
-          i === idx
-            ? { ...p, already_in_crm: true, existing_company_id: newId || p.existing_company_id }
-            : p,
-        ),
+      const updatedFields = {
+        already_in_crm: true,
+        existing_company_id: newId || prospect.existing_company_id,
+        existing_customer_type: 'POTENTIAL',
+      };
+      setProspects((prev) => prev.map((p, i) => (i === idx ? { ...p, ...updatedFields } : p)));
+      setDrawerProspect((prev) =>
+        prev && prev.idx === idx
+          ? { ...prev, prospect: { ...prev.prospect, ...updatedFields } }
+          : prev,
       );
       setSelectedIdx((prev) => ({ ...prev, [idx]: false }));
       qc.invalidateQueries({ queryKey: ['companies'] });
     } catch (err: any) {
-      setError(
-        err?.response?.data?.message || `Could not add "${prospect.name}" to CRM.`,
-      );
+      setError(err?.response?.data?.message || `Could not add "${prospect.name}" to CRM.`);
     } finally {
       setAddingIdx((prev) => ({ ...prev, [idx]: false }));
     }
   };
 
+  const indexedProspects = useMemo(() => {
+    const q = resultFilterText.trim().toLowerCase();
+    const list = prospects
+      .map((p, idx) => ({ p, idx }))
+      .filter(({ p }) => {
+        if (tierFilter !== 'ALL' && p.icp_tier !== tierFilter) return false;
+        if (crmFilter === 'NEW' && p.already_in_crm) return false;
+        if (crmFilter === 'EXISTING' && !p.already_in_crm) return false;
+        if (q) {
+          const hay = `${p.name} ${p.country || ''} ${p.city || ''} ${p.business_type} ${p.summary}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+    if (sortBy === 'name') {
+      list.sort((a, b) => a.p.name.localeCompare(b.p.name));
+    } else {
+      list.sort((a, b) => (b.p.icp_score || 0) - (a.p.icp_score || 0));
+    }
+    return list;
+  }, [prospects, resultFilterText, tierFilter, crmFilter, sortBy]);
+
+  const kpiStats = useMemo(() => {
+    const total = prospects.length;
+    const highFit = prospects.filter((p) => p.icp_tier === 'HIGH').length;
+    const inCrm = prospects.filter((p) => p.already_in_crm).length;
+    const newLeads = total - inCrm;
+    return { total, highFit, newLeads, inCrm };
+  }, [prospects]);
+
   const selectedIndices = Object.entries(selectedIdx)
     .filter(([idxStr, checked]) => checked && !prospects[Number(idxStr)]?.already_in_crm)
     .map(([idxStr]) => Number(idxStr));
+
+  const selectableNewVisible = indexedProspects.filter(({ p }) => !p.already_in_crm);
+  const allVisibleNewSelected =
+    selectableNewVisible.length > 0 &&
+    selectableNewVisible.every(({ idx }) => Boolean(selectedIdx[idx]));
+
+  const toggleSelectAllNew = () => {
+    if (allVisibleNewSelected) {
+      const next = { ...selectedIdx };
+      selectableNewVisible.forEach(({ idx }) => {
+        next[idx] = false;
+      });
+      setSelectedIdx(next);
+    } else {
+      const next = { ...selectedIdx };
+      selectableNewVisible.forEach(({ idx }) => {
+        next[idx] = true;
+      });
+      setSelectedIdx(next);
+    }
+  };
 
   const handleBulkAdd = async () => {
     if (selectedIndices.length === 0) return;
@@ -177,15 +316,49 @@ export const AiProspectingPage: React.FC = () => {
     setBulkAdding(false);
   };
 
-  const handleCopyOutreach = async (idx: number, text: string) => {
+  const handleExportExcel = async () => {
+    const toExport =
+      selectedIndices.length > 0
+        ? selectedIndices.map((i) => prospects[i]).filter(Boolean)
+        : indexedProspects.map(({ p }) => p);
+    if (toExport.length === 0) return;
+
+    setExporting(true);
+    try {
+      const res = await api.post(
+        '/companies/ai-prospects/export',
+        { prospects: toExport, searchPrompt: prompt },
+        { responseType: 'blob' },
+      );
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Earthfoam_AI_Prospects_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      setError('Failed to export prospects to Excel.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleCopyText = async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedIdx(idx);
-      setTimeout(() => setCopiedIdx(null), 2000);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 2000);
     } catch {
       // ignore clipboard error
     }
   };
+
+  const activeDeepDiveKey = drawerProspect
+    ? `${drawerProspect.prospect.name.toLowerCase()}::${drawerProspect.prospect.website || ''}`
+    : '';
+  const activeDeepDive = activeDeepDiveKey ? deepDiveCache[activeDeepDiveKey] : undefined;
 
   return (
     <div className="space-y-4">
@@ -201,7 +374,7 @@ export const AiProspectingPage: React.FC = () => {
       </div>
 
       {/* Search Card */}
-      <Card className="p-3.5 space-y-3">
+      <Card className="p-3.5 space-y-2.5">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -220,7 +393,7 @@ export const AiProspectingPage: React.FC = () => {
               />
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <input
                 value={country}
                 onChange={(e) => setCountry(e.target.value)}
@@ -253,20 +426,32 @@ export const AiProspectingPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Preset ICP Chips */}
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-[11px] font-semibold text-muted">Try:</span>
-            {PRESET_QUERIES.map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                disabled={loading}
-                onClick={() => runSearch(preset)}
-                className="px-2.5 py-1 rounded-full bg-surface-subtle border border-border-subtle text-[11px] font-semibold text-body hover:bg-brand-bg hover:text-brand-text transition-colors"
-              >
-                {preset}
-              </button>
-            ))}
+          {/* Preset ICP Chips + Exclude Existing Toggle */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] font-semibold text-muted">Try:</span>
+              {PRESET_QUERIES.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  disabled={loading}
+                  onClick={() => runSearch(preset)}
+                  className="px-2.5 py-1 rounded-full bg-surface-subtle border border-border-subtle text-[11px] font-semibold text-body hover:bg-brand-bg hover:text-brand-text transition-colors"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-body cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={excludeExisting}
+                onChange={(e) => setExcludeExisting(e.target.checked)}
+                className="rounded border-border"
+              />
+              Exclude existing CRM customers &amp; prospects
+            </label>
           </div>
         </form>
 
@@ -296,33 +481,134 @@ export const AiProspectingPage: React.FC = () => {
       {/* Results */}
       {!loading && prospects.length > 0 ? (
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="text-xs text-muted">
-              <span className="font-bold text-ink">{prospects.length} prospects</span>
-              {searchSummary ? ` — ${searchSummary}` : ''}
+          {/* KPI & Filter Toolbar */}
+          <Card className="p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap text-xs">
+                <StatusChip label={`${kpiStats.total} Found`} tone="neutral" />
+                <StatusChip label={`${kpiStats.highFit} High Fit`} tone="success" />
+                <StatusChip label={`${kpiStats.newLeads} New Leads`} tone="info" />
+                {kpiStats.inCrm > 0 ? (
+                  <StatusChip label={`${kpiStats.inCrm} Already in CRM`} tone="warning" />
+                ) : null}
+                {searchSummary ? (
+                  <span className="text-[11px] text-muted">{searchSummary}</span>
+                ) : null}
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {canEditCompanies && selectedIndices.length > 0 ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={handleBulkAdd}
+                    disabled={bulkAdding}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {bulkAdding
+                      ? 'Adding...'
+                      : `Add ${selectedIndices.length} Selected to CRM`}
+                  </Button>
+                ) : null}
+                <Button
+                  variant="outlined"
+                  size="sm"
+                  onClick={handleExportExcel}
+                  disabled={exporting || indexedProspects.length === 0}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {exporting
+                    ? 'Exporting...'
+                    : selectedIndices.length > 0
+                      ? `Export Selected (${selectedIndices.length})`
+                      : 'Export Excel (.xlsx)'}
+                </Button>
+              </div>
             </div>
 
-            {canEditCompanies && selectedIndices.length > 0 ? (
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={handleBulkAdd}
-                disabled={bulkAdding}
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-border-subtle">
+              <div className="flex items-center gap-2 flex-wrap">
+                {canEditCompanies && selectableNewVisible.length > 0 ? (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-body cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleNewSelected}
+                      onChange={toggleSelectAllNew}
+                      className="rounded border-border"
+                    />
+                    Select all new ({selectableNewVisible.length})
+                  </label>
+                ) : null}
+
+                <input
+                  value={resultFilterText}
+                  onChange={(e) => setResultFilterText(e.target.value)}
+                  placeholder="Filter results..."
+                  className="h-7 w-44 rounded-lg border border-border px-2.5 text-[11px] bg-white focus:outline-none focus:border-brand"
+                />
+
+                <div className="inline-flex rounded-lg border border-border bg-surface-subtle p-0.5 text-[11px]">
+                  {(['ALL', 'HIGH', 'MEDIUM', 'LOW'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setTierFilter(t)}
+                      className={`px-2 py-0.5 rounded-md font-semibold ${
+                        tierFilter === t ? 'bg-white text-ink shadow-sm' : 'text-muted hover:text-ink'
+                      }`}
+                    >
+                      {t === 'ALL' ? 'All Fit' : t.charAt(0) + t.slice(1).toLowerCase()}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="inline-flex rounded-lg border border-border bg-surface-subtle p-0.5 text-[11px]">
+                  {[
+                    { id: 'ALL', label: 'All' },
+                    { id: 'NEW', label: 'New Only' },
+                    { id: 'EXISTING', label: 'In CRM' },
+                  ].map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setCrmFilter(c.id as any)}
+                      className={`px-2 py-0.5 rounded-md font-semibold ${
+                        crmFilter === c.id
+                          ? 'bg-white text-ink shadow-sm'
+                          : 'text-muted hover:text-ink'
+                      }`}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as 'score' | 'name')}
+                aria-label="Sort prospects"
+                className="h-7 rounded-lg border border-border px-2 text-[11px] font-semibold bg-white"
               >
-                <Plus className="w-3.5 h-3.5" />
-                {bulkAdding
-                  ? 'Adding Selected...'
-                  : `Add ${selectedIndices.length} Selected to CRM`}
-              </Button>
-            ) : null}
-          </div>
+                <option value="score">Sort: ICP Score (High → Low)</option>
+                <option value="name">Sort: Company Name (A → Z)</option>
+              </select>
+            </div>
+          </Card>
 
           <div className="space-y-2.5">
-            {prospects.map((p, idx) => {
+            {indexedProspects.map(({ p, idx }) => {
               const isDraftOpen = Boolean(openDraftIdx[idx]);
               const isAdding = Boolean(addingIdx[idx]);
+              const crmBadge = p.already_in_crm ? existingBadge(p.existing_customer_type) : null;
+
               return (
-                <Card key={`${p.name}-${idx}`} className="p-3.5 space-y-2">
+                <Card
+                  key={`${p.name}-${idx}`}
+                  className={`p-3.5 space-y-2 ${
+                    p.already_in_crm ? 'border-l-4 border-l-[#D97706]' : ''
+                  }`}
+                >
                   <div className="flex items-start justify-between gap-3 flex-wrap">
                     <div className="flex items-start gap-2.5 min-w-0 flex-1">
                       {canEditCompanies ? (
@@ -339,12 +625,21 @@ export const AiProspectingPage: React.FC = () => {
 
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="text-sm font-extrabold text-ink">{p.name}</h3>
+                          <button
+                            type="button"
+                            onClick={() => openDeepDive(idx, p)}
+                            className="text-sm font-extrabold text-ink hover:text-brand-text text-left"
+                          >
+                            {p.name}
+                          </button>
                           <StatusChip
                             label={`${p.icp_tier === 'HIGH' ? 'High Fit' : p.icp_tier === 'LOW' ? 'Low Fit' : 'Medium Fit'} · ${p.icp_score}/100`}
                             tone={tierTone(p.icp_tier)}
                           />
                           <StatusChip label={p.business_type} tone="neutral" />
+                          {crmBadge ? (
+                            <StatusChip label={crmBadge.label} tone={crmBadge.tone} />
+                          ) : null}
                         </div>
 
                         <div className="flex items-center gap-3 flex-wrap text-[11px] text-muted">
@@ -356,7 +651,9 @@ export const AiProspectingPage: React.FC = () => {
                           ) : null}
                           {p.website ? (
                             <a
-                              href={p.website.startsWith('http') ? p.website : `https://${p.website}`}
+                              href={
+                                p.website.startsWith('http') ? p.website : `https://${p.website}`
+                              }
                               target="_blank"
                               rel="noreferrer"
                               className="inline-flex items-center gap-1 text-brand-text hover:underline font-semibold"
@@ -371,11 +668,32 @@ export const AiProspectingPage: React.FC = () => {
                               {p.public_email}
                             </span>
                           ) : null}
+                          {p.source_url ? (
+                            <a
+                              href={p.source_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-muted hover:text-brand-text hover:underline"
+                              title={p.source_url}
+                            >
+                              <span>Source: {p.source_title || 'Web'}</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          ) : null}
                         </div>
                       </div>
                     </div>
 
-                    <div className="shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        variant="outlined"
+                        size="sm"
+                        onClick={() => openDeepDive(idx, p)}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Deep Dive
+                      </Button>
+
                       {p.already_in_crm ? (
                         <Button
                           variant="outlined"
@@ -389,7 +707,7 @@ export const AiProspectingPage: React.FC = () => {
                           }
                         >
                           <Check className="w-3.5 h-3.5 text-[#067647]" />
-                          In CRM · Open
+                          Open in CRM
                           <ArrowUpRight className="w-3.5 h-3.5" />
                         </Button>
                       ) : canEditCompanies ? (
@@ -451,10 +769,10 @@ export const AiProspectingPage: React.FC = () => {
                       <div className="flex justify-end">
                         <button
                           type="button"
-                          onClick={() => handleCopyOutreach(idx, p.suggested_outreach)}
+                          onClick={() => handleCopyText(`card-${idx}`, p.suggested_outreach)}
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-subtle border border-border text-[11px] font-semibold text-ink hover:bg-surface-muted"
                         >
-                          {copiedIdx === idx ? (
+                          {copiedKey === `card-${idx}` ? (
                             <>
                               <Check className="w-3 h-3 text-[#067647]" />
                               Copied
@@ -479,7 +797,7 @@ export const AiProspectingPage: React.FC = () => {
 
           {sources.length > 0 ? (
             <div className="flex items-center gap-2 flex-wrap pt-1 text-[11px] text-muted">
-              <span className="font-semibold">Web Sources:</span>
+              <span className="font-semibold">Grounded Web Sources:</span>
               {sources.map((s, idx) => (
                 <a
                   key={idx}
@@ -496,6 +814,296 @@ export const AiProspectingPage: React.FC = () => {
           ) : null}
         </div>
       ) : null}
+
+      {/* Prospect Deep-Dive SlideOverDrawer */}
+      <SlideOverDrawer
+        open={Boolean(drawerProspect)}
+        onClose={() => setDrawerProspect(null)}
+        title={drawerProspect?.prospect.name || 'Prospect Deep Dive'}
+        subtitle={
+          drawerProspect
+            ? [
+                drawerProspect.prospect.business_type,
+                [drawerProspect.prospect.city, drawerProspect.prospect.country]
+                  .filter(Boolean)
+                  .join(', '),
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : undefined
+        }
+        headerActions={
+          drawerProspect ? (
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="outlined"
+                size="sm"
+                onClick={() => openDeepDive(drawerProspect.idx, drawerProspect.prospect, true)}
+                disabled={deepDiveLoading}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${deepDiveLoading ? 'animate-spin' : ''}`} />
+                Refresh
+              </Button>
+              {drawerProspect.prospect.already_in_crm ? (
+                <Button
+                  variant="tonal"
+                  size="sm"
+                  onClick={() =>
+                    navigate(
+                      drawerProspect.prospect.existing_company_id
+                        ? `/companies?open=${drawerProspect.prospect.existing_company_id}`
+                        : '/companies',
+                    )
+                  }
+                >
+                  Open in CRM
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </Button>
+              ) : canEditCompanies ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => addProspectToCrm(drawerProspect.idx, drawerProspect.prospect)}
+                  disabled={Boolean(addingIdx[drawerProspect.idx])}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {addingIdx[drawerProspect.idx] ? 'Adding...' : 'Add to CRM'}
+                </Button>
+              ) : null}
+            </div>
+          ) : null
+        }
+      >
+        {drawerProspect ? (
+          <div className="space-y-4">
+            {/* Quick Metadata */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <StatusChip
+                label={`${drawerProspect.prospect.icp_tier} Fit · ${drawerProspect.prospect.icp_score}/100`}
+                tone={tierTone(drawerProspect.prospect.icp_tier)}
+              />
+              {drawerProspect.prospect.already_in_crm ? (
+                <StatusChip
+                  label={existingBadge(drawerProspect.prospect.existing_customer_type).label}
+                  tone={existingBadge(drawerProspect.prospect.existing_customer_type).tone}
+                />
+              ) : null}
+              {drawerProspect.prospect.website ? (
+                <a
+                  href={
+                    drawerProspect.prospect.website.startsWith('http')
+                      ? drawerProspect.prospect.website
+                      : `https://${drawerProspect.prospect.website}`
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-brand-text hover:underline"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  {drawerProspect.prospect.website}
+                </a>
+              ) : null}
+            </div>
+
+            {deepDiveError ? (
+              <div className="p-2.5 rounded-lg bg-[#FDE8E7] text-[#B42318] text-xs font-semibold">
+                {deepDiveError}
+              </div>
+            ) : null}
+
+            {deepDiveLoading ? (
+              <div className="space-y-3">
+                <Skeleton className="h-20 w-full rounded-xl" />
+                <Skeleton className="h-16 w-full rounded-xl" />
+                <Skeleton className="h-24 w-full rounded-xl" />
+                <Skeleton className="h-20 w-full rounded-xl" />
+              </div>
+            ) : activeDeepDive?.deep_dive ? (
+              <div className="space-y-3.5 text-xs">
+                {/* Overview */}
+                <div className="p-3 rounded-xl bg-surface-subtle border border-border-subtle space-y-1">
+                  <div className="text-[11px] font-extrabold text-ink uppercase tracking-wider">
+                    Company Overview
+                  </div>
+                  <p className="text-body leading-relaxed">
+                    {activeDeepDive.deep_dive.company_overview}
+                  </p>
+                  {activeDeepDive.deep_dive.target_audience ? (
+                    <p className="text-[11px] text-muted pt-1">
+                      <span className="font-bold text-ink">Target Audience:</span>{' '}
+                      {activeDeepDive.deep_dive.target_audience}
+                    </p>
+                  ) : null}
+                </div>
+
+                {/* Vision & Mission */}
+                <div className="p-3 rounded-xl bg-white border border-border-subtle space-y-1">
+                  <div className="text-[11px] font-extrabold text-ink flex items-center gap-1.5">
+                    <Compass className="w-3.5 h-3.5 text-brand-text" />
+                    Vision, Mission &amp; Brand Ethos
+                  </div>
+                  <p className="text-body leading-relaxed">
+                    {activeDeepDive.deep_dive.vision_mission}
+                  </p>
+                </div>
+
+                {/* Recent News */}
+                <div className="p-3 rounded-xl bg-white border border-border-subtle space-y-2">
+                  <div className="text-[11px] font-extrabold text-ink flex items-center gap-1.5">
+                    <Newspaper className="w-3.5 h-3.5 text-brand-text" />
+                    Recent News &amp; Developments
+                  </div>
+                  {activeDeepDive.deep_dive.recent_news?.length > 0 ? (
+                    <div className="space-y-2">
+                      {activeDeepDive.deep_dive.recent_news.map((n, i) => (
+                        <div
+                          key={i}
+                          className="p-2 rounded-lg bg-surface-subtle border border-border-subtle space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-ink">{n.headline}</span>
+                            {n.date ? (
+                              <span className="text-[10px] text-muted shrink-0">{n.date}</span>
+                            ) : null}
+                          </div>
+                          <p className="text-[11px] text-body leading-snug">{n.summary}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-muted">
+                      No major recent press releases or news articles found.
+                    </p>
+                  )}
+                </div>
+
+                {/* Marketing Hooks */}
+                {activeDeepDive.deep_dive.marketing_hooks?.length > 0 ? (
+                  <div className="p-3 rounded-xl bg-brand-soft/40 border border-brand/30 space-y-1.5">
+                    <div className="text-[11px] font-extrabold text-ink flex items-center gap-1.5">
+                      <Megaphone className="w-3.5 h-3.5 text-brand-text" />
+                      Marketing &amp; Sales Talking Points
+                    </div>
+                    <ul className="list-disc pl-4 space-y-1 text-body leading-snug">
+                      {activeDeepDive.deep_dive.marketing_hooks.map((hook, i) => (
+                        <li key={i}>{hook}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+
+                {/* Products & Certifications + Decision Makers */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {activeDeepDive.deep_dive.products_and_certifications?.length > 0 ? (
+                    <div className="p-2.5 rounded-xl bg-white border border-border-subtle space-y-1.5">
+                      <div className="text-[11px] font-extrabold text-ink flex items-center gap-1">
+                        <Award className="w-3.5 h-3.5 text-brand-text" />
+                        Products &amp; Certifications
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {activeDeepDive.deep_dive.products_and_certifications.map((item, i) => (
+                          <span
+                            key={i}
+                            className="px-2 py-0.5 rounded-full bg-surface-muted text-[10px] font-semibold text-body"
+                          >
+                            {item}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {activeDeepDive.deep_dive.decision_maker_roles?.length > 0 ? (
+                    <div className="p-2.5 rounded-xl bg-white border border-border-subtle space-y-1.5">
+                      <div className="text-[11px] font-extrabold text-ink flex items-center gap-1">
+                        <Users className="w-3.5 h-3.5 text-brand-text" />
+                        Target Decision Makers
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {activeDeepDive.deep_dive.decision_maker_roles.map((role, i) => (
+                          <span
+                            key={i}
+                            className="px-2 py-0.5 rounded-full bg-brand-bg text-[10px] font-semibold text-brand-text"
+                          >
+                            {role}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Pitch Strategy */}
+                {activeDeepDive.deep_dive.earthfoam_pitch_strategy ? (
+                  <div className="p-3 rounded-xl bg-white border border-border-subtle space-y-1">
+                    <div className="text-[11px] font-extrabold text-ink">
+                      Earthfoam Pitch Strategy
+                    </div>
+                    <p className="text-body leading-relaxed">
+                      {activeDeepDive.deep_dive.earthfoam_pitch_strategy}
+                    </p>
+                  </div>
+                ) : null}
+
+                {/* Tailored Outreach Draft */}
+                {activeDeepDive.deep_dive.cold_outreach_draft ? (
+                  <div className="p-3 rounded-xl bg-surface-subtle border border-border-subtle space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold text-ink">
+                        Tailored Outreach Email
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText(
+                            'drawer-draft',
+                            activeDeepDive.deep_dive.cold_outreach_draft,
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-border text-[11px] font-semibold text-ink hover:bg-surface-muted"
+                      >
+                        {copiedKey === 'drawer-draft' ? (
+                          <>
+                            <Check className="w-3 h-3 text-[#067647]" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            Copy Email
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <pre className="whitespace-pre-wrap font-sans text-xs text-body bg-white rounded-lg p-2.5 border border-border-subtle leading-relaxed">
+                      {activeDeepDive.deep_dive.cold_outreach_draft}
+                    </pre>
+                  </div>
+                ) : null}
+
+                {/* Sources */}
+                {activeDeepDive.sources && activeDeepDive.sources.length > 0 ? (
+                  <div className="flex items-center gap-2 flex-wrap pt-1 text-[11px] text-muted">
+                    <span className="font-semibold">Sources:</span>
+                    {activeDeepDive.sources.map((s, i) => (
+                      <a
+                        key={i}
+                        href={s.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-brand-text hover:underline"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        {s.title}
+                      </a>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </SlideOverDrawer>
     </div>
   );
 };

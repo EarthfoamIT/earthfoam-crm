@@ -1838,7 +1838,7 @@ export class CompaniesService {
 
   async searchAiProspects(
     user: CrmAuthUser,
-    body: { prompt: string; country?: string; count?: number },
+    body: { prompt: string; country?: string; count?: number; excludeExisting?: boolean },
   ) {
     const queryText = String(body?.prompt || '').trim();
     if (!queryText) {
@@ -1846,12 +1846,53 @@ export class CompaniesService {
     }
     const countryFilter = String(body?.country || '').trim();
     const count = Math.max(3, Math.min(12, Math.floor(Number(body?.count) || 8)));
+    const excludeExisting = body?.excludeExisting !== false;
+
+    const existingRows = await this.db.query<any[]>(
+      `SELECT id, name, normalized_name, email_domains, customer_type, country
+       FROM crm_companies
+       WHERE deleted_at IS NULL AND erp_company_id = ?`,
+      [user.erp_company_id || 3],
+    );
+
+    const byNormName = new Map<string, { id: number; customer_type: string }>();
+    const byDomain = new Map<string, { id: number; customer_type: string }>();
+    const excludeNames: string[] = [];
+
+    for (const r of existingRows || []) {
+      const info = { id: Number(r.id), customer_type: String(r.customer_type || 'POTENTIAL') };
+      if (r.normalized_name) byNormName.set(String(r.normalized_name), info);
+      for (const dom of splitCsv(r.email_domains)) {
+        byDomain.set(dom.toLowerCase(), info);
+      }
+      if (
+        excludeExisting &&
+        r.name &&
+        (!countryFilter ||
+          String(r.country || '').toLowerCase() === countryFilter.toLowerCase())
+      ) {
+        excludeNames.push(String(r.name).trim());
+      }
+    }
+
+    // Fallback to overall existing names if country-filtered exclusion list is small
+    if (excludeExisting && excludeNames.length < 25) {
+      for (const r of existingRows || []) {
+        if (r.name && !excludeNames.includes(String(r.name).trim())) {
+          excludeNames.push(String(r.name).trim());
+          if (excludeNames.length >= 80) break;
+        }
+      }
+    }
 
     const prompt = [
       `You are a B2B export lead generation assistant for Earthfoam (Sri Lankan manufacturer of GOLS-certified organic & natural latex foam cores, sheets, mattress toppers, and pillows).`,
       `Use Google Search to find ${count} real, currently active B2B companies matching this request:`,
       `Query: "${queryText}"`,
       countryFilter ? `Target Country/Region: "${countryFilter}"` : '',
+      excludeExisting && excludeNames.length > 0
+        ? `IMPORTANT: DO NOT include any of these companies already in our CRM (find fresh alternatives instead): ${excludeNames.slice(0, 80).join(', ')}`
+        : '',
       ``,
       `Rules:`,
       `- Only include real companies with an official brand/company website (NO blogs, review sites, Wikipedia, Amazon/Walmart marketplaces, or business directories).`,
@@ -1873,6 +1914,8 @@ export class CompaniesService {
       `      "why_good_fit": "1 short sentence on why they fit Earthfoam.",`,
       `      "recommended_products": ["Latex Cores", "Toppers"],`,
       `      "public_email": "info@example.com or null if not publicly listed",`,
+      `      "source_title": "Short title of the webpage where you verified this company",`,
+      `      "source_url": "https://... exact URL where this company was found/verified",`,
       `      "suggested_outreach": "Short 3-4 sentence tailored cold intro email body (no subject line)."`,
       `    }`,
       `  ]`,
@@ -1884,23 +1927,6 @@ export class CompaniesService {
     const { parsed, sources, model } = await this.callGeminiGrounded(prompt);
     const rawProspects: any[] = Array.isArray(parsed?.prospects) ? parsed.prospects : [];
 
-    // Cross-check against existing CRM companies to flag duplicates
-    const existingRows = await this.db.query<any[]>(
-      `SELECT id, name, normalized_name, email_domains
-       FROM crm_companies
-       WHERE deleted_at IS NULL AND erp_company_id = ?`,
-      [user.erp_company_id || 3],
-    );
-
-    const byNormName = new Map<string, number>();
-    const byDomain = new Map<string, number>();
-    for (const r of existingRows || []) {
-      if (r.normalized_name) byNormName.set(String(r.normalized_name), Number(r.id));
-      for (const dom of splitCsv(r.email_domains)) {
-        byDomain.set(dom.toLowerCase(), Number(r.id));
-      }
-    }
-
     const prospects = rawProspects.map((p) => {
       const name = String(p?.name || '').trim();
       const norm = normalizeCompanyName(name);
@@ -1910,7 +1936,7 @@ export class CompaniesService {
         .replace(/^https?:\/\//, '')
         .replace(/^www\./, '')
         .split('/')[0];
-      const existingId =
+      const existingInfo =
         (norm && byNormName.get(norm)) || (rawDom && byDomain.get(rawDom)) || null;
 
       const score = Math.max(0, Math.min(100, Math.round(Number(p?.icp_score) || 0)));
@@ -1924,9 +1950,15 @@ export class CompaniesService {
               ? 'MEDIUM'
               : 'LOW';
 
+      const websiteStr = p?.website ? String(p.website).trim() : null;
+      const sourceUrl = p?.source_url ? String(p.source_url).trim() : websiteStr;
+      const sourceTitle = p?.source_title
+        ? String(p.source_title).trim()
+        : rawDom || name || 'Official Website';
+
       return {
         name,
-        website: p?.website ? String(p.website).trim() : null,
+        website: websiteStr,
         email_domain: rawDom || null,
         country: p?.country ? String(p.country).trim() : countryFilter || null,
         city: p?.city ? String(p.city).trim() : null,
@@ -1939,9 +1971,12 @@ export class CompaniesService {
           ? p.recommended_products.slice(0, 4)
           : [],
         public_email: p?.public_email ? String(p.public_email).trim() : null,
+        source_title: sourceTitle,
+        source_url: sourceUrl,
         suggested_outreach: String(p?.suggested_outreach || ''),
-        already_in_crm: Boolean(existingId),
-        existing_company_id: existingId,
+        already_in_crm: Boolean(existingInfo),
+        existing_company_id: existingInfo?.id || null,
+        existing_customer_type: existingInfo?.customer_type || null,
       };
     });
 
@@ -1952,5 +1987,130 @@ export class CompaniesService {
       sources,
       prospects,
     };
+  }
+
+  async deepDiveAiProspect(body: {
+    name: string;
+    website?: string;
+    country?: string;
+    summary?: string;
+  }) {
+    const name = String(body?.name || '').trim();
+    if (!name) {
+      throw new BadRequestException('Company name is required for deep dive.');
+    }
+
+    const prompt = [
+      `You are a B2B marketing & sales intelligence researcher for Earthfoam (Sri Lankan manufacturer of GOLS-certified organic & natural latex foam cores, sheets, mattress toppers, and pillows).`,
+      `Use Google Search to do a detailed background brief on this prospect so our marketing and sales team can craft a targeted approach:`,
+      `- Company: "${name}"`,
+      body?.website ? `- Website: ${body.website}` : '',
+      body?.country ? `- Country: ${body.country}` : '',
+      body?.summary ? `- Context: ${body.summary}` : '',
+      ``,
+      `Return ONLY valid JSON (no markdown fences, no commentary) matching this exact schema:`,
+      `{`,
+      `  "company_overview": "2-3 concise sentences about who they are, their positioning, and market presence.",`,
+      `  "vision_mission": "1-2 sentences summarizing their stated vision, mission, sustainability commitment, or brand ethos (or 'Not publicly stated' if unavailable).",`,
+      `  "recent_news": [`,
+      `    { "headline": "Short headline", "date": "Year or Month Year", "summary": "1 concise sentence." }`,
+      `  ],`,
+      `  "marketing_hooks": ["3 to 4 actionable talking points / marketing angles our team can use when reaching out."],`,
+      `  "target_audience": "1 concise sentence describing who buys from them.",`,
+      `  "products_and_certifications": ["Products and certifications like GOLS, GOTS, OEKO-TEX, CertiPUR-US if mentioned."],`,
+      `  "decision_maker_roles": ["2 to 4 relevant B2B roles to target, e.g. Head of Procurement, Product Development Manager, Brand Director"],`,
+      `  "earthfoam_pitch_strategy": "2 concise sentences on how Earthfoam should position itself to win this account.",`,
+      `  "cold_outreach_draft": "4-5 sentence tailored B2B outreach email body (no subject line) referencing their mission/products."`,
+      `}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const { parsed, sources, model } = await this.callGeminiGrounded(prompt);
+
+    return {
+      name,
+      model,
+      sources,
+      deep_dive: {
+        company_overview: String(parsed?.company_overview || ''),
+        vision_mission: String(parsed?.vision_mission || 'Not publicly stated'),
+        recent_news: Array.isArray(parsed?.recent_news) ? parsed.recent_news.slice(0, 4) : [],
+        marketing_hooks: Array.isArray(parsed?.marketing_hooks)
+          ? parsed.marketing_hooks.slice(0, 5)
+          : [],
+        target_audience: String(parsed?.target_audience || ''),
+        products_and_certifications: Array.isArray(parsed?.products_and_certifications)
+          ? parsed.products_and_certifications.slice(0, 8)
+          : [],
+        decision_maker_roles: Array.isArray(parsed?.decision_maker_roles)
+          ? parsed.decision_maker_roles.slice(0, 5)
+          : [],
+        earthfoam_pitch_strategy: String(parsed?.earthfoam_pitch_strategy || ''),
+        cold_outreach_draft: String(parsed?.cold_outreach_draft || ''),
+      },
+    };
+  }
+
+  async exportAiProspectsExcel(body: { prospects: any[]; searchPrompt?: string }): Promise<Buffer> {
+    const prospects = Array.isArray(body?.prospects) ? body.prospects : [];
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('AI Prospects');
+
+    ws.columns = [
+      { header: 'Company Name', key: 'name', width: 28 },
+      { header: 'CRM Status', key: 'crm_status', width: 22 },
+      { header: 'ICP Score', key: 'icp_score', width: 12 },
+      { header: 'ICP Fit', key: 'icp_tier', width: 12 },
+      { header: 'Business Type', key: 'business_type', width: 24 },
+      { header: 'Country', key: 'country', width: 16 },
+      { header: 'City', key: 'city', width: 16 },
+      { header: 'Website', key: 'website', width: 30 },
+      { header: 'Email Domain', key: 'email_domain', width: 22 },
+      { header: 'Public Email', key: 'public_email', width: 28 },
+      { header: 'Recommended Pitch', key: 'recommended_products', width: 30 },
+      { header: 'Summary', key: 'summary', width: 42 },
+      { header: 'Why They Fit', key: 'why_good_fit', width: 38 },
+      { header: 'Source URL', key: 'source_url', width: 34 },
+      { header: 'Suggested Cold Intro', key: 'suggested_outreach', width: 48 },
+    ];
+
+    ws.getRow(1).font = { bold: true };
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+    ws.autoFilter = {
+      from: { row: 1, column: 1 },
+      to: { row: 1, column: 15 },
+    };
+
+    for (const p of prospects) {
+      let crmStatus = 'New Prospect';
+      if (p?.already_in_crm) {
+        if (p.existing_customer_type === 'CURRENT') crmStatus = 'Existing Current Customer';
+        else if (p.existing_customer_type === 'SAMPLE') crmStatus = 'Existing Sample Customer';
+        else crmStatus = 'Already Prospect in CRM';
+      }
+      ws.addRow({
+        name: p?.name || '',
+        crm_status: crmStatus,
+        icp_score: p?.icp_score ?? '',
+        icp_tier: p?.icp_tier || '',
+        business_type: p?.business_type || '',
+        country: p?.country || '',
+        city: p?.city || '',
+        website: p?.website || '',
+        email_domain: p?.email_domain || '',
+        public_email: p?.public_email || '',
+        recommended_products: Array.isArray(p?.recommended_products)
+          ? p.recommended_products.join(', ')
+          : '',
+        summary: p?.summary || '',
+        why_good_fit: p?.why_good_fit || '',
+        source_url: p?.source_url || p?.website || '',
+        suggested_outreach: p?.suggested_outreach || '',
+      });
+    }
+
+    const buf = await wb.xlsx.writeBuffer();
+    return Buffer.from(buf);
   }
 }

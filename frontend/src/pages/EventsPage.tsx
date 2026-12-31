@@ -198,6 +198,9 @@ export const EventsPage: React.FC = () => {
     if (nonGlobal.length > 0) {
       p.set('country', nonGlobal.join(','));
     }
+    if (ev.title) {
+      p.set('event', ev.title);
+    }
     if (ev.suggested_subject) {
       p.set('subject', ev.suggested_subject);
     }

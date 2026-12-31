@@ -725,4 +725,107 @@ export class EventsService {
     await this.db.execute(`DELETE FROM crm_events WHERE id = ?`, [id]);
     return { ok: true };
   }
+
+  async generateHolidayGreeting(body: {
+    eventTitle: string;
+    country?: string;
+    tone?: 'warm' | 'formal' | 'short';
+    customerType?: string;
+  }) {
+    const eventTitle = String(body?.eventTitle || '').trim();
+    if (!eventTitle) {
+      throw new BadRequestException('Please enter a holiday or event name.');
+    }
+    const country = String(body?.country || '').trim();
+    const tone =
+      body?.tone === 'formal' || body?.tone === 'short' ? body.tone : 'warm';
+    const customerType = String(body?.customerType || '').trim();
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      throw new BadRequestException('Gemini API key is not configured on the server.');
+    }
+    const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+
+    const toneGuidance =
+      tone === 'formal'
+        ? 'Tone: Executive, formal, respectful, suitable for senior B2B partners.'
+        : tone === 'short'
+          ? 'Tone: Brief and friendly (3-4 short lines total, easy to read at a glance).'
+          : 'Tone: Warm, appreciative, and relationship-focused without being overly casual.';
+
+    const prompt = [
+      `You are writing a B2B customer holiday greeting email on behalf of Earthfoam (Sri Lankan natural & organic latex foam manufacturer).`,
+      `Occasion: "${eventTitle}"`,
+      country ? `Target Country/Region: "${country}"` : 'Audience: Global B2B customers and prospects',
+      customerType ? `Customer Segment: ${customerType}` : '',
+      toneGuidance,
+      `Rules:`,
+      `- Culturally respectful and authentic (no salesy pushiness — focus on goodwill and partnership).`,
+      `- Do NOT include a personal sign-off name or signature block (our email app appends the rep's signature automatically).`,
+      `- Return ONLY valid JSON:`,
+      `{`,
+      `  "subject": "Clean, professional email subject line (e.g. Warm Wishes for ... from Earthfoam)",`,
+      `  "body_text": "Plain-text greeting email body starting with Dear Valued Partner, (or similar) with clean line breaks."`,
+      `}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model,
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    let rawText = '';
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.4,
+            responseMimeType: 'application/json',
+          },
+        }),
+      });
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => '');
+        console.error('[Gemini Greeting] HTTP error:', resp.status, errBody.slice(0, 300));
+        throw new BadRequestException(`Gemini AI request failed (${resp.status}).`);
+      }
+      const payload: any = await resp.json();
+      rawText =
+        payload?.candidates?.[0]?.content?.parts
+          ?.map((p: any) => p?.text || '')
+          .join('')
+          .trim() || '';
+    } catch (err: any) {
+      if (err instanceof BadRequestException) throw err;
+      console.error('[Gemini Greeting] Fetch error:', err?.message || err);
+      throw new BadRequestException('Failed to generate greeting with Gemini AI.');
+    }
+
+    const cleaned = rawText
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    let parsed: any;
+    try {
+      parsed = JSON.parse(cleaned);
+    } catch {
+      throw new BadRequestException('Gemini AI returned an unexpected format. Please try again.');
+    }
+
+    const subject = String(parsed?.subject || `Warm Wishes for ${eventTitle} from Earthfoam`).trim();
+    const bodyText = String(parsed?.body_text || '').trim();
+    const bodyHtml = bodyText
+      .split(/\n{2,}/)
+      .map((para) => `<p>${para.replace(/\n/g, '<br />')}</p>`)
+      .join('');
+
+    return { subject, body_text: bodyText, body_html: bodyHtml, model };
+  }
 }

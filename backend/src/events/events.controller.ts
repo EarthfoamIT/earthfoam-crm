@@ -18,6 +18,19 @@ export class EventsController {
     return this.events.getCompanyUpcoming(country);
   }
 
+  @Post('generate-greeting')
+  generateGreeting(
+    @Body()
+    body: {
+      eventTitle: string;
+      country?: string;
+      tone?: 'warm' | 'formal' | 'short';
+      customerType?: string;
+    },
+  ) {
+    return this.events.generateHolidayGreeting(body);
+  }
+
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
   @Post('override')
   saveOverride(@CurrentUser() user: CrmAuthUser, @Body() body: any) {

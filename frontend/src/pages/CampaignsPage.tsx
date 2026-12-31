@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { BookmarkPlus, Check, Copy, Download, Edit3, Mail, Paperclip, Search, Send, Trash2, X } from 'lucide-react';
+import { BookmarkPlus, Check, Copy, Download, Edit3, Mail, Paperclip, RefreshCw, Search, Send, Sparkles, Trash2, X } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { canAccess } from '@/lib/permissions';
@@ -43,6 +43,61 @@ export const CampaignsPage: React.FC = () => {
   const [recipientSearch, setRecipientSearch] = useState('');
   const [bccDelimiter, setBccDelimiter] = useState<',' | ';'>(',');
   const [copiedBcc, setCopiedBcc] = useState(false);
+
+  // AI Holiday Greeting Generator
+  const [greetingEvent, setGreetingEvent] = useState(
+    () => searchParams.get('event') || searchParams.get('subject') || '',
+  );
+  const [greetingTone, setGreetingTone] = useState<'warm' | 'formal' | 'short'>('warm');
+  const [generatingGreeting, setGeneratingGreeting] = useState(false);
+  const [greetingError, setGreetingError] = useState('');
+  const [copiedSubject, setCopiedSubject] = useState(false);
+  const [copiedBody, setCopiedBody] = useState(false);
+
+  const htmlToPlainText = (html: string) => {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = String(html || '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/p>/gi, '\n\n');
+    return (tmp.textContent || tmp.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
+  };
+
+  const handleGenerateGreeting = async () => {
+    if (!greetingEvent.trim()) return;
+    setGeneratingGreeting(true);
+    setGreetingError('');
+    try {
+      const res = await api.post('/events/generate-greeting', {
+        eventTitle: greetingEvent.trim(),
+        country: selectedCountries.join(', ') || undefined,
+        tone: greetingTone,
+        customerType: selectedTypes.join(', ') || undefined,
+      });
+      if (res.data?.subject) setSubject(res.data.subject);
+      if (res.data?.body_html) setBodyHtml(res.data.body_html);
+    } catch (err: any) {
+      setGreetingError(
+        err?.response?.data?.message || 'Failed to generate greeting with AI.',
+      );
+    } finally {
+      setGeneratingGreeting(false);
+    }
+  };
+
+  const handleCopySubject = async () => {
+    if (!subject.trim()) return;
+    await navigator.clipboard.writeText(subject.trim());
+    setCopiedSubject(true);
+    setTimeout(() => setCopiedSubject(false), 2000);
+  };
+
+  const handleCopyBodyText = async () => {
+    const plain = htmlToPlainText(bodyHtml);
+    if (!plain) return;
+    await navigator.clipboard.writeText(plain);
+    setCopiedBody(true);
+    setTimeout(() => setCopiedBody(false), 2000);
+  };
 
   const { data: countries = [] } = useQuery({
     queryKey: ['countries'],
@@ -393,8 +448,89 @@ export const CampaignsPage: React.FC = () => {
               </div>
             ) : null}
 
+            {/* AI Holiday Greeting Generator */}
+            <div className="p-2.5 rounded-lg bg-surface-subtle border border-border-subtle space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-bold text-ink inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-brand-text" />
+                  AI Holiday Greeting Generator
+                </span>
+                <div className="inline-flex rounded-lg border border-border bg-white p-0.5 text-[11px]">
+                  {(['warm', 'formal', 'short'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setGreetingTone(t)}
+                      className={`px-2 py-0.5 rounded-md font-semibold capitalize ${
+                        greetingTone === t
+                          ? 'bg-brand-soft text-brand-text'
+                          : 'text-muted hover:text-ink'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <input
+                  value={greetingEvent}
+                  onChange={(e) => setGreetingEvent(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleGenerateGreeting();
+                    }
+                  }}
+                  placeholder="Holiday or occasion (e.g. Chinese New Year, Eid, Thanksgiving)"
+                  className="flex-1 min-w-[180px] h-8 rounded-lg border border-border px-2.5 text-xs bg-white focus:outline-none focus:border-brand"
+                />
+                <Button
+                  variant="tonal"
+                  size="sm"
+                  disabled={generatingGreeting || !greetingEvent.trim()}
+                  onClick={handleGenerateGreeting}
+                >
+                  {generatingGreeting ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      Generating...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Generate Greeting
+                    </>
+                  )}
+                </Button>
+              </div>
+              {greetingError ? (
+                <div className="text-[11px] font-semibold text-[#B42318]">{greetingError}</div>
+              ) : null}
+            </div>
+
             <div>
-              <label className="font-bold text-ink block mb-1">Subject</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-bold text-ink">Subject</label>
+                <button
+                  type="button"
+                  disabled={!subject.trim()}
+                  onClick={handleCopySubject}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-text hover:underline disabled:opacity-40"
+                >
+                  {copiedSubject ? (
+                    <>
+                      <Check className="w-3 h-3 text-[#067647]" />
+                      Copied Subject
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      Copy Subject
+                    </>
+                  )}
+                </button>
+              </div>
               <input
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
@@ -403,7 +539,26 @@ export const CampaignsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="font-bold text-ink block mb-1">Email Body</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-bold text-ink">Email Body</label>
+                <button
+                  type="button"
+                  onClick={handleCopyBodyText}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-text hover:underline"
+                >
+                  {copiedBody ? (
+                    <>
+                      <Check className="w-3 h-3 text-[#067647]" />
+                      Copied Text
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      Copy Message Text
+                    </>
+                  )}
+                </button>
+              </div>
               <RichTextEditor
                 value={bodyHtml}
                 onChange={setBodyHtml}
