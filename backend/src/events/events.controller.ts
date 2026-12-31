@@ -31,6 +31,27 @@ export class EventsController {
     return this.events.generateHolidayGreeting(body);
   }
 
+  @Get('greeting-card-quota')
+  getGreetingCardQuota(@CurrentUser() user: CrmAuthUser) {
+    return this.events.getGreetingCardQuota(user);
+  }
+
+  @Post('generate-greeting-card')
+  generateGreetingCard(
+    @CurrentUser() user: CrmAuthUser,
+    @Body()
+    body: {
+      eventTitle: string;
+      country?: string;
+      style?: 'cultural' | 'brand_twist';
+      aspectRatio?: '1:1' | '16:9';
+      customNote?: string;
+      forceRefresh?: boolean;
+    },
+  ) {
+    return this.events.generateHolidayGreetingCard(user, body);
+  }
+
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
   @Post('override')
   saveOverride(@CurrentUser() user: CrmAuthUser, @Body() body: any) {

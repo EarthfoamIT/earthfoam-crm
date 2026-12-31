@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import Holidays from 'date-holidays';
 import { DbService } from '../db/db.service';
 import { CrmAuthUser, buildCompanyVisibilityWhere } from '../common/visibility.util';
@@ -243,6 +243,7 @@ function getInternationalDays(year: number) {
 export class EventsService {
   private readonly hd = new Holidays();
   private readonly countryNameToIso = new Map<string, string>();
+  private greetingCardTablesReady = false;
 
   constructor(private readonly db: DbService) {
     const map = this.hd.getCountries('en') || {};
@@ -762,11 +763,12 @@ export class EventsService {
       toneGuidance,
       `Rules:`,
       `- Culturally respectful and authentic (no salesy pushiness — focus on goodwill and partnership).`,
+      `- Open with "Dear {{first_name}}," and naturally include "{{company_name}}" once in the message (e.g. "Wishing you and everyone at {{company_name}} a..."). Use the exact tokens {{first_name}} and {{company_name}}.`,
       `- Do NOT include a personal sign-off name or signature block (our email app appends the rep's signature automatically).`,
       `- Return ONLY valid JSON:`,
       `{`,
       `  "subject": "Clean, professional email subject line (e.g. Warm Wishes for ... from Earthfoam)",`,
-      `  "body_text": "Plain-text greeting email body starting with Dear Valued Partner, (or similar) with clean line breaks."`,
+      `  "body_text": "Plain-text greeting email body starting with Dear {{first_name}}, with clean line breaks."`,
       `}`,
     ]
       .filter(Boolean)
@@ -827,5 +829,217 @@ export class EventsService {
       .join('');
 
     return { subject, body_text: bodyText, body_html: bodyHtml, model };
+  }
+
+  private async ensureGreetingCardTables() {
+    if (this.greetingCardTablesReady) return;
+    await this.db.execute(
+      `CREATE TABLE IF NOT EXISTS crm_event_greeting_cards (
+         cache_key VARCHAR(180) NOT NULL PRIMARY KEY,
+         event_title VARCHAR(200) NOT NULL,
+         style VARCHAR(32) NOT NULL,
+         aspect_ratio VARCHAR(16) NOT NULL,
+         mime_type VARCHAR(64) NOT NULL,
+         image_base64 LONGTEXT NOT NULL,
+         model VARCHAR(64) NULL,
+         created_by INT NULL,
+         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+       )`,
+    );
+    await this.db.execute(
+      `CREATE TABLE IF NOT EXISTS crm_ai_usage_logs (
+         id INT AUTO_INCREMENT PRIMARY KEY,
+         user_id INT NOT NULL,
+         feature VARCHAR(40) NOT NULL,
+         cache_key VARCHAR(180) NULL,
+         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+         INDEX idx_ai_usage_user_feat (user_id, feature, created_at),
+         INDEX idx_ai_usage_feat_dt (feature, created_at)
+       )`,
+    );
+    this.greetingCardTablesReady = true;
+  }
+
+  async getGreetingCardQuota(user: CrmAuthUser) {
+    await this.ensureGreetingCardTables();
+    const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'DIVISION_ADMIN';
+    const userLimit = isAdmin ? 10 : 3;
+    const orgLimit = 15;
+
+    const [userRows, orgRows] = await Promise.all([
+      this.db.query<any[]>(
+        `SELECT COUNT(*) AS cnt FROM crm_ai_usage_logs
+         WHERE user_id = ? AND feature = 'GREETING_CARD' AND created_at >= CURDATE()`,
+        [user.id],
+      ),
+      this.db.query<any[]>(
+        `SELECT COUNT(*) AS cnt FROM crm_ai_usage_logs
+         WHERE feature = 'GREETING_CARD' AND created_at >= CURDATE()`,
+      ),
+    ]);
+
+    const userUsed = Number(userRows?.[0]?.cnt || 0);
+    const orgUsed = Number(orgRows?.[0]?.cnt || 0);
+
+    return {
+      user_used: userUsed,
+      user_limit: userLimit,
+      user_remaining: Math.max(0, userLimit - userUsed),
+      org_used: orgUsed,
+      org_limit: orgLimit,
+      org_remaining: Math.max(0, orgLimit - orgUsed),
+    };
+  }
+
+  async generateHolidayGreetingCard(
+    user: CrmAuthUser,
+    body: {
+      eventTitle: string;
+      country?: string;
+      style?: 'cultural' | 'brand_twist';
+      aspectRatio?: '1:1' | '16:9';
+      customNote?: string;
+      forceRefresh?: boolean;
+    },
+  ) {
+    const eventTitle = String(body?.eventTitle || '').trim();
+    if (!eventTitle) {
+      throw new BadRequestException('Please enter a holiday or event name.');
+    }
+
+    const style: 'cultural' | 'brand_twist' =
+      body?.style === 'brand_twist' ? 'brand_twist' : 'cultural';
+    const aspectRatio: '1:1' | '16:9' = body?.aspectRatio === '16:9' ? '16:9' : '1:1';
+    const customNote = String(body?.customNote || '').trim();
+    const country = String(body?.country || '').trim();
+    const year = new Date().getFullYear();
+
+    const normEvent = eventTitle
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 90);
+    const cacheKey = `${normEvent || 'holiday'}|${year}|${style}|${aspectRatio}`;
+
+    await this.ensureGreetingCardTables();
+
+    if (!body?.forceRefresh && !customNote) {
+      const cachedRows = await this.db.query<any[]>(
+        `SELECT mime_type, image_base64, model FROM crm_event_greeting_cards WHERE cache_key = ? LIMIT 1`,
+        [cacheKey],
+      );
+      if (cachedRows?.[0]?.image_base64) {
+        const quota = await this.getGreetingCardQuota(user);
+        return {
+          cached: true,
+          cache_key: cacheKey,
+          image_data_url: `data:${cachedRows[0].mime_type};base64,${cachedRows[0].image_base64}`,
+          model: cachedRows[0].model,
+          quota,
+        };
+      }
+    }
+
+    const quota = await this.getGreetingCardQuota(user);
+    if (quota.user_remaining <= 0) {
+      throw new HttpException(
+        `Daily image generation limit reached (${quota.user_limit}/${quota.user_limit} used today). You can still edit the text on existing cards or try again tomorrow.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    if (quota.org_remaining <= 0) {
+      throw new HttpException(
+        `Organization daily image generation cap reached (${quota.org_limit}/day). Please reuse a cached card or try again tomorrow.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      throw new BadRequestException('Gemini API key is not configured on the server.');
+    }
+    const model = process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-lite-image';
+
+    const styleInstruction =
+      style === 'brand_twist'
+        ? `Creative Direction: Rich, agency-grade B2B greeting artwork celebrating "${eventTitle}"${country ? ` (${country})` : ''}, subtly weaving in natural rubber-tree leaves, perforated natural cream latex foam texture, or an ocean export theme where fitting, using authentic festive colors.`
+        : `Creative Direction: Rich, agency-grade festive greeting artwork celebrating "${eventTitle}"${country ? ` (${country})` : ''} using authentic, vibrant cultural colors and iconic festive visual motifs.`;
+
+    const prompt = [
+      styleInstruction,
+      `Composition: ${aspectRatio === '16:9' ? 'Wide horizontal 16:9 email banner' : 'Square 1:1 postcard'} with clean visual breathing room near the top-left and bottom-right corners so a headline and brand logo can be overlaid cleanly.`,
+      customNote ? `Extra creative note: ${customNote}` : '',
+      `CRITICAL RULES: Strictly NO text, NO words, NO letters, NO numbers, NO logos, NO watermarks anywhere in the image. Pure clean illustration/photography only.`,
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model,
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    let mimeType = 'image/png';
+    let imageBase64 = '';
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseModalities: ['IMAGE'],
+          },
+        }),
+      });
+
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => '');
+        console.error('[Gemini Image] HTTP error:', resp.status, errBody.slice(0, 400));
+        throw new BadRequestException(
+          `Image generation failed (${resp.status}). Please try again.`,
+        );
+      }
+
+      const payload: any = await resp.json();
+      const parts: any[] = payload?.candidates?.[0]?.content?.parts || [];
+      const imgPart = parts.find((p) => p?.inlineData?.data);
+      if (!imgPart?.inlineData?.data) {
+        throw new BadRequestException('Gemini did not return an image. Please try again.');
+      }
+      mimeType = String(imgPart.inlineData.mimeType || 'image/png');
+      imageBase64 = String(imgPart.inlineData.data);
+    } catch (err: any) {
+      if (err instanceof BadRequestException || err instanceof HttpException) throw err;
+      console.error('[Gemini Image] Fetch error:', err?.message || err);
+      throw new BadRequestException('Failed to reach Gemini Image service.');
+    }
+
+    await this.db.execute(
+      `INSERT INTO crm_event_greeting_cards
+         (cache_key, event_title, style, aspect_ratio, mime_type, image_base64, model, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         mime_type = VALUES(mime_type),
+         image_base64 = VALUES(image_base64),
+         model = VALUES(model),
+         created_by = VALUES(created_by),
+         created_at = CURRENT_TIMESTAMP`,
+      [cacheKey, eventTitle.slice(0, 200), style, aspectRatio, mimeType, imageBase64, model, user.id],
+    );
+
+    await this.db.execute(
+      `INSERT INTO crm_ai_usage_logs (user_id, feature, cache_key) VALUES (?, 'GREETING_CARD', ?)`,
+      [user.id, cacheKey],
+    );
+
+    const updatedQuota = await this.getGreetingCardQuota(user);
+
+    return {
+      cached: false,
+      cache_key: cacheKey,
+      image_data_url: `data:${mimeType};base64,${imageBase64}`,
+      model,
+      quota: updatedQuota,
+    };
   }
 }

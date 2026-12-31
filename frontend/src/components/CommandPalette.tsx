@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Building2,
+  CalendarDays,
   CheckSquare,
   Clock,
   Globe,
@@ -11,6 +12,7 @@ import {
   Mail,
   Search,
   Settings,
+  Sparkles,
   TrendingUp,
   User,
   Users,
@@ -18,6 +20,8 @@ import {
 } from 'lucide-react';
 import api from '@/lib/api';
 import { formatDate } from '@/lib/date';
+import { useAuth } from '@/context/AuthContext';
+import { canAccess, type CrmModuleKey } from '@/lib/permissions';
 import { StatusChip } from '@/components/ui';
 
 interface RecentItem {
@@ -41,7 +45,15 @@ interface PaletteItem {
 
 const RECENT_KEY = 'crm_recent_items';
 
-const QUICK_ACTIONS = [
+const QUICK_ACTIONS: Array<{
+  id: string;
+  label: string;
+  sub: string;
+  keywords: string;
+  to: string;
+  module?: CrmModuleKey;
+  icon: React.ReactNode;
+}> = [
   {
     id: 'nav-dashboard',
     label: 'Go to Dashboard',
@@ -54,9 +66,19 @@ const QUICK_ACTIONS = [
     id: 'nav-companies',
     label: 'Go to Companies & Prospects',
     sub: 'Manage export & retail accounts',
-    keywords: 'companies prospects customers accounts add import',
+    keywords: 'companies prospects customers accounts add import ai research icp',
     to: '/companies',
+    module: 'companies',
     icon: <Building2 className="w-4 h-4 text-brand-text" />,
+  },
+  {
+    id: 'nav-prospecting',
+    label: 'Go to AI Prospecting',
+    sub: 'Discover new B2B buyers with live search & ICP scoring',
+    keywords: 'ai prospecting leads find discover apollo icp search export',
+    to: '/prospecting',
+    module: 'companies',
+    icon: <Sparkles className="w-4 h-4 text-brand-text" />,
   },
   {
     id: 'nav-people',
@@ -64,6 +86,7 @@ const QUICK_ACTIONS = [
     sub: 'Contacts, roles, & exhibition quick-add',
     keywords: 'people contacts exhibition quick add',
     to: '/people',
+    module: 'people',
     icon: <Users className="w-4 h-4 text-brand-text" />,
   },
   {
@@ -72,14 +95,16 @@ const QUICK_ACTIONS = [
     sub: 'Kanban stages, close dates, & deal values',
     keywords: 'opportunities pipeline deals kanban stages',
     to: '/opportunities',
+    module: 'opportunities',
     icon: <Kanban className="w-4 h-4 text-brand-text" />,
   },
   {
     id: 'nav-emails',
     label: 'Go to Customer Emails',
-    sub: 'Read synced threads & attachments',
-    keywords: 'emails inbox threads attachments messages',
+    sub: 'Read synced threads, attachments, & AI summaries',
+    keywords: 'emails inbox threads attachments messages ai summarize',
     to: '/emails',
+    module: 'companies',
     icon: <Inbox className="w-4 h-4 text-brand-text" />,
   },
   {
@@ -91,11 +116,20 @@ const QUICK_ACTIONS = [
     icon: <CheckSquare className="w-4 h-4 text-brand-text" />,
   },
   {
+    id: 'nav-events',
+    label: 'Go to Events & Holidays',
+    sub: 'Country holidays, global days & AI greetings',
+    keywords: 'events holidays calendar greetings global campaign',
+    to: '/events',
+    icon: <CalendarDays className="w-4 h-4 text-brand-text" />,
+  },
+  {
     id: 'nav-campaigns',
-    label: 'New Email Campaign / Export List',
-    sub: 'Filter by region, country, & send bulk email',
-    keywords: 'campaigns bulk email export excel list filter',
+    label: 'New Email Campaign / BCC & AI Greeting',
+    sub: 'Filter audience, copy BCC, & generate AI greeting cards',
+    keywords: 'campaigns bulk email bcc greeting ai card export excel list filter',
     to: '/campaigns',
+    module: 'campaigns',
     icon: <Mail className="w-4 h-4 text-brand-text" />,
   },
   {
@@ -158,6 +192,7 @@ interface CommandPaletteProps {
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -225,7 +260,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
           },
         });
       }
-      for (const a of QUICK_ACTIONS) {
+      for (const a of QUICK_ACTIONS.filter((act) => !act.module || canAccess(user, act.module, 'VIEW'))) {
         items.push({
           key: a.id,
           section: 'Quick Actions',
@@ -242,7 +277,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
     }
 
     const matchingActions = QUICK_ACTIONS.filter(
-      (a) => a.label.toLowerCase().includes(trimmed) || a.keywords.includes(trimmed),
+      (a) =>
+        (!a.module || canAccess(user, a.module, 'VIEW')) &&
+        (a.label.toLowerCase().includes(trimmed) || a.keywords.includes(trimmed)),
     );
     for (const a of matchingActions) {
       items.push({

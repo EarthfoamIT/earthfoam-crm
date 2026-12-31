@@ -189,7 +189,7 @@ export const EventsPage: React.FC = () => {
     }
   };
 
-  const openCampaignForEvent = (ev: any) => {
+  const openCampaignForEvent = (ev: any, autoGenerate = false) => {
     const p = new URLSearchParams();
     const list: string[] = Array.isArray(ev?.countries) && ev.countries.length > 0
       ? ev.countries
@@ -203,6 +203,9 @@ export const EventsPage: React.FC = () => {
     }
     if (ev.suggested_subject) {
       p.set('subject', ev.suggested_subject);
+    }
+    if (autoGenerate) {
+      p.set('autoGenerate', '1');
     }
     navigate(`/campaigns?${p.toString()}`);
   };
@@ -435,14 +438,25 @@ export const EventsPage: React.FC = () => {
                           </button>
                         ) : null}
                         {canViewCampaigns && ev.category !== 'HIDDEN' ? (
-                          <Button
-                            variant="tonal"
-                            size="sm"
-                            onClick={() => openCampaignForEvent(ev)}
-                          >
-                            <Mail className="w-3.5 h-3.5" />
-                            Prepare Greeting
-                          </Button>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              variant="outlined"
+                              size="sm"
+                              onClick={() => openCampaignForEvent(ev, false)}
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              Prepare Greeting
+                            </Button>
+                            <Button
+                              variant="tonal"
+                              size="sm"
+                              onClick={() => openCampaignForEvent(ev, true)}
+                              title="Open Email List & auto-generate AI greeting"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" />
+                              AI Greeting
+                            </Button>
+                          </div>
                         ) : null}
                       </div>
                     </div>
