@@ -37,6 +37,7 @@ interface ImageChatMsg {
   id: string;
   role: 'user' | 'assistant';
   text?: string;
+  cacheKey?: string;
   rawBgDataUrl?: string;
   framedDataUrl?: string;
   aspectRatio?: CardAspect;
@@ -268,7 +269,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
         ...(isRefine
           ? {
               refinementInstruction: instr,
-              previousImageDataUrl: latestAssistantImg!.rawBgDataUrl,
+              previousCacheKey: latestAssistantImg!.cacheKey || undefined,
               previousConcept: latestAssistantImg!.concept || undefined,
             }
           : {}),
@@ -288,6 +289,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
       const assistantBubble: ImageChatMsg = {
         id: `ia-${Date.now()}`,
         role: 'assistant',
+        cacheKey: res.data.cache_key || undefined,
         rawBgDataUrl: rawUrl,
         framedDataUrl: framedUrl,
         aspectRatio,

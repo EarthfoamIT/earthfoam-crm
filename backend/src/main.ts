@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
+import { json, urlencoded } from 'express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { AppModule } from './app.module';
@@ -10,6 +11,8 @@ async function bootstrap() {
   const config = app.get(ConfigService);
   (app.getHttpAdapter().getInstance() as any).set('trust proxy', 1);
 
+  app.use(json({ limit: '15mb' }));
+  app.use(urlencoded({ extended: true, limit: '15mb' }));
   app.use(helmet());
   app.use(
     rateLimit({

@@ -1010,6 +1010,7 @@ export class EventsService {
       forceRefresh?: boolean;
       refinementInstruction?: string;
       previousImageDataUrl?: string;
+      previousCacheKey?: string;
       previousConcept?: string;
     },
   ) {
@@ -1076,11 +1077,30 @@ export class EventsService {
     let concept = String(body?.previousConcept || '').trim();
     const requestParts: any[] = [];
 
-    if (refinementInstruction && body?.previousImageDataUrl) {
-      const match = String(body.previousImageDataUrl).match(/^data:([^;]+);base64,(.+)$/);
-      if (match) {
+    if (refinementInstruction) {
+      let prevMime = '';
+      let prevData = '';
+      const lookupKey = String(body?.previousCacheKey || cacheKey || '').trim();
+      if (lookupKey) {
+        const prevRows = await this.db.query<any[]>(
+          `SELECT mime_type, image_base64 FROM crm_event_greeting_cards WHERE cache_key = ? LIMIT 1`,
+          [lookupKey],
+        );
+        if (prevRows?.[0]?.image_base64) {
+          prevMime = String(prevRows[0].mime_type || 'image/png');
+          prevData = String(prevRows[0].image_base64);
+        }
+      }
+      if (!prevData && body?.previousImageDataUrl) {
+        const match = String(body.previousImageDataUrl).match(/^data:([^;]+);base64,(.+)$/);
+        if (match) {
+          prevMime = match[1];
+          prevData = match[2];
+        }
+      }
+      if (prevData) {
         requestParts.push({
-          inlineData: { mimeType: match[1], data: match[2] },
+          inlineData: { mimeType: prevMime || 'image/png', data: prevData },
         });
       }
       requestParts.push({

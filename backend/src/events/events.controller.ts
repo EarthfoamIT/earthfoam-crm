@@ -52,6 +52,7 @@ export class EventsController {
       forceRefresh?: boolean;
       refinementInstruction?: string;
       previousImageDataUrl?: string;
+      previousCacheKey?: string;
       previousConcept?: string;
     },
   ) {
