@@ -34,6 +34,29 @@ function hmacSha256(key: Buffer | string, data: string): Buffer {
   return crypto.createHmac('sha256', key).update(data).digest();
 }
 
+function extractJsonFromAiText(raw: string): any {
+  const stripped = String(raw || '')
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(stripped);
+  } catch {
+    const objStart = stripped.indexOf('{');
+    const objEnd = stripped.lastIndexOf('}');
+    if (objStart >= 0 && objEnd > objStart) {
+      return JSON.parse(stripped.slice(objStart, objEnd + 1));
+    }
+    const arrStart = stripped.indexOf('[');
+    const arrEnd = stripped.lastIndexOf(']');
+    if (arrStart >= 0 && arrEnd > arrStart) {
+      return JSON.parse(stripped.slice(arrStart, arrEnd + 1));
+    }
+    throw new Error('No JSON found in Gemini response');
+  }
+}
+
 function cleanEmailBodyForAi(raw: string, maxChars = 2200): string {
   if (!raw) return '';
   let text = String(raw).replace(/\r\n/g, '\n');
@@ -68,11 +91,108 @@ function cleanEmailBodyForAi(raw: string, maxChars = 2200): string {
 
 @Injectable()
 export class CompaniesService {
+  private aiResearchTableReady = false;
+
   constructor(
     private readonly db: DbService,
     private readonly erpBridge: ErpBridgeService,
     private readonly config: ConfigService,
   ) {}
+
+  private async ensureAiResearchTable() {
+    if (this.aiResearchTableReady) return;
+    await this.db.execute(
+      `CREATE TABLE IF NOT EXISTS crm_company_ai_research (
+         company_id INT NOT NULL PRIMARY KEY,
+         icp_score INT NOT NULL DEFAULT 0,
+         icp_tier VARCHAR(16) NOT NULL DEFAULT 'MEDIUM',
+         research_json LONGTEXT NOT NULL,
+         model VARCHAR(64) NULL,
+         researched_by INT NULL,
+         researched_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+       )`,
+    );
+    this.aiResearchTableReady = true;
+  }
+
+  private async callGeminiGrounded(prompt: string): Promise<{
+    parsed: any;
+    sources: Array<{ title: string; url: string }>;
+    model: string;
+  }> {
+    const apiKey =
+      this.config.get<string>('GEMINI_API_KEY') || process.env.GEMINI_API_KEY || '';
+    if (!apiKey.trim()) {
+      throw new BadRequestException('Gemini API key is not configured on the server.');
+    }
+    const model =
+      this.config.get<string>('GEMINI_MODEL') ||
+      process.env.GEMINI_MODEL ||
+      'gemini-3.5-flash-lite';
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model,
+    )}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+
+    let rawText = '';
+    let payload: any = null;
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          tools: [{ google_search: {} }],
+          generationConfig: { temperature: 0.2 },
+        }),
+      });
+
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => '');
+        console.error('[Gemini Grounded] HTTP error:', resp.status, errBody.slice(0, 400));
+        throw new BadRequestException(
+          `Gemini AI request failed (${resp.status}). Please try again.`,
+        );
+      }
+
+      payload = await resp.json();
+      rawText =
+        payload?.candidates?.[0]?.content?.parts
+          ?.map((p: any) => p?.text || '')
+          .join('')
+          .trim() || '';
+    } catch (err: any) {
+      if (err instanceof BadRequestException) throw err;
+      console.error('[Gemini Grounded] Fetch error:', err?.message || err);
+      throw new BadRequestException('Failed to reach Gemini AI service. Please try again.');
+    }
+
+    let parsed: any;
+    try {
+      parsed = extractJsonFromAiText(rawText);
+    } catch {
+      console.error('[Gemini Grounded] Invalid JSON:', rawText.slice(0, 300));
+      throw new BadRequestException(
+        'Gemini AI returned an unexpected response format. Please try again.',
+      );
+    }
+
+    const chunks = payload?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const seenUrls = new Set<string>();
+    const sources: Array<{ title: string; url: string }> = [];
+    for (const ch of chunks) {
+      const url = ch?.web?.uri;
+      if (!url || seenUrls.has(url)) continue;
+      seenUrls.add(url);
+      sources.push({
+        title: String(ch?.web?.title || url),
+        url: String(url),
+      });
+      if (sources.length >= 6) break;
+    }
+
+    return { parsed, sources, model };
+  }
 
   private async resolveDefaultTeamId(
     erpCompanyId: number,
@@ -1346,10 +1466,12 @@ export class CompaniesService {
     user: CrmAuthUser,
     companyId: number,
     rawCount?: number,
+    rawMode?: string,
   ) {
     if (!Number.isFinite(companyId) || companyId <= 0) {
       throw new BadRequestException('Invalid company ID.');
     }
+    const mode: 'short' | 'detailed' = rawMode === 'detailed' ? 'detailed' : 'short';
 
     const vis = buildCompanyVisibilityWhere(user, 'c', null);
     const compRows = await this.db.query<any[]>(
@@ -1396,6 +1518,7 @@ export class CompaniesService {
         inbound_count: 0,
         outbound_count: 0,
         date_range: null,
+        mode,
         summary: null,
         message: 'No synced emails found for this customer yet.',
       };
@@ -1434,33 +1557,62 @@ export class CompaniesService {
       })
       .join('\n\n');
 
-    const prompt = [
-      `You are a B2B export sales assistant for Earthfoam (natural latex foam & bedding manufacturer).`,
-      `Analyze the last ${chronological.length} email(s) with customer "${company.name}" (${company.country || 'Unknown country'}, Type: ${company.customer_type}).`,
-      `Stats: ${inboundCount} inbound (from customer), ${outboundCount} outbound (from Earthfoam).`,
-      `IMPORTANT: Be extremely concise and scannable. Sales reps must be able to read the entire summary in 5 seconds. Never repeat email prose.`,
-      ``,
-      `Return ONLY valid JSON matching this exact schema:`,
-      `{`,
-      `  "overview": "1-2 short sentences (max 35 words) summarizing the current status.",`,
-      `  "key_points": ["Max 3-4 ultra-short bullets (max 12 words each) — only key facts: product, price, qty, sample, timeline, issue."],`,
-      `  "reply_status": {`,
-      `    "has_customer_reply": boolean,`,
-      `    "last_sender": "CUSTOMER" | "EARTHFOAM",`,
-      `    "status_label": "Customer Replied" | "Awaiting Reply" | "Active Thread" | "No Reply Yet",`,
-      `    "detail": "Max 12 words stating who wrote last and if customer replied."`,
-      `  },`,
-      `  "sentiment": {`,
-      `    "label": "POSITIVE" | "NEUTRAL" | "CAUTIOUS" | "NEGATIVE",`,
-      `    "reason": "Max 10 words explaining customer tone/interest."`,
-      `  },`,
-      `  "next_steps": ["Max 2 short action items (max 10 words each)."],`,
-      `  "followup_draft": "Brief 3-4 sentence professional follow-up email body (no subject line)."`,
-      `}`,
-      ``,
-      `EMAILS (oldest to newest):`,
-      emailTranscript,
-    ].join('\n');
+    const prompt =
+      mode === 'detailed'
+        ? [
+            `You are a B2B export sales assistant for Earthfoam (natural latex foam & bedding manufacturer).`,
+            `Analyze the last ${chronological.length} email(s) with customer "${company.name}" (${company.country || 'Unknown country'}, Type: ${company.customer_type}).`,
+            `Stats: ${inboundCount} inbound (from customer), ${outboundCount} outbound (from Earthfoam).`,
+            `Provide a thorough, well-structured B2B account summary covering all important commercial & technical details.`,
+            ``,
+            `Return ONLY valid JSON matching this exact schema:`,
+            `{`,
+            `  "overview": "3-4 sentence comprehensive executive summary of the conversation history, current status, and commercial context.",`,
+            `  "key_points": ["5 to 8 specific, detailed bullets covering pricing/quotes, product specs, dimensions/densities, MOQ/quantities, samples, shipping/lead times, objections, and open questions."],`,
+            `  "reply_status": {`,
+            `    "has_customer_reply": boolean,`,
+            `    "last_sender": "CUSTOMER" | "EARTHFOAM",`,
+            `    "status_label": "Customer Replied" | "Awaiting Reply" | "Active Thread" | "No Reply Yet",`,
+            `    "detail": "1-2 sentences explaining who wrote last, when/what they responded to, and any unanswered questions."`,
+            `  },`,
+            `  "sentiment": {`,
+            `    "label": "POSITIVE" | "NEUTRAL" | "CAUTIOUS" | "NEGATIVE",`,
+            `    "reason": "1-2 sentences explaining the customer's tone, engagement level, and buying signals or concerns."`,
+            `  },`,
+            `  "next_steps": ["3 to 4 concrete, specific follow-up actions for the sales rep."],`,
+            `  "followup_draft": "Thorough, natural, professional follow-up email body (no subject line) addressing open points."`,
+            `}`,
+            ``,
+            `EMAILS (oldest to newest):`,
+            emailTranscript,
+          ].join('\n')
+        : [
+            `You are a B2B export sales assistant for Earthfoam (natural latex foam & bedding manufacturer).`,
+            `Analyze the last ${chronological.length} email(s) with customer "${company.name}" (${company.country || 'Unknown country'}, Type: ${company.customer_type}).`,
+            `Stats: ${inboundCount} inbound (from customer), ${outboundCount} outbound (from Earthfoam).`,
+            `IMPORTANT: Be extremely concise and scannable. Sales reps must be able to read the entire summary in 5 seconds. Never repeat email prose.`,
+            ``,
+            `Return ONLY valid JSON matching this exact schema:`,
+            `{`,
+            `  "overview": "1-2 short sentences (max 35 words) summarizing the current status.",`,
+            `  "key_points": ["Max 3-4 ultra-short bullets (max 12 words each) — only key facts: product, price, qty, sample, timeline, issue."],`,
+            `  "reply_status": {`,
+            `    "has_customer_reply": boolean,`,
+            `    "last_sender": "CUSTOMER" | "EARTHFOAM",`,
+            `    "status_label": "Customer Replied" | "Awaiting Reply" | "Active Thread" | "No Reply Yet",`,
+            `    "detail": "Max 12 words stating who wrote last and if customer replied."`,
+            `  },`,
+            `  "sentiment": {`,
+            `    "label": "POSITIVE" | "NEUTRAL" | "CAUTIOUS" | "NEGATIVE",`,
+            `    "reason": "Max 10 words explaining customer tone/interest."`,
+            `  },`,
+            `  "next_steps": ["Max 2 short action items (max 10 words each)."],`,
+            `  "followup_draft": "Brief 3-4 sentence professional follow-up email body (no subject line)."`,
+            `}`,
+            ``,
+            `EMAILS (oldest to newest):`,
+            emailTranscript,
+          ].join('\n');
 
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model,
@@ -1524,8 +1676,281 @@ export class CompaniesService {
         from: chronological[0].sent_at,
         to: chronological[chronological.length - 1].sent_at,
       },
+      mode,
       model,
       summary: parsed,
+    };
+  }
+
+  async getCompanyAiResearch(user: CrmAuthUser, companyId: number) {
+    if (!Number.isFinite(companyId) || companyId <= 0) {
+      throw new BadRequestException('Invalid company ID.');
+    }
+    const vis = buildCompanyVisibilityWhere(user, 'c', null);
+    const compRows = await this.db.query<any[]>(
+      `SELECT c.id FROM crm_companies c WHERE c.id = ? AND ${vis.sql} LIMIT 1`,
+      [companyId, ...vis.params],
+    );
+    if (!compRows?.[0]) {
+      throw new NotFoundException('Company not found or access denied.');
+    }
+
+    await this.ensureAiResearchTable();
+    const rows = await this.db.query<any[]>(
+      `SELECT company_id, icp_score, icp_tier, research_json, model, researched_at
+       FROM crm_company_ai_research
+       WHERE company_id = ?
+       LIMIT 1`,
+      [companyId],
+    );
+    const row = rows?.[0];
+    if (!row) {
+      return { cached: false, company_id: companyId, research: null };
+    }
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(row.research_json);
+    } catch {
+      return { cached: false, company_id: companyId, research: null };
+    }
+    return {
+      cached: true,
+      company_id: companyId,
+      icp_score: Number(row.icp_score || 0),
+      icp_tier: String(row.icp_tier || 'MEDIUM'),
+      model: row.model,
+      researched_at: row.researched_at,
+      research: parsed,
+    };
+  }
+
+  async researchCompanyWithAi(
+    user: CrmAuthUser,
+    companyId: number,
+    refresh = false,
+  ) {
+    if (!Number.isFinite(companyId) || companyId <= 0) {
+      throw new BadRequestException('Invalid company ID.');
+    }
+    const vis = buildCompanyVisibilityWhere(user, 'c', null);
+    const compRows = await this.db.query<any[]>(
+      `SELECT c.id, c.name, c.country, c.city, c.website, c.email_domains, c.customer_type, c.notes
+       FROM crm_companies c
+       WHERE c.id = ? AND ${vis.sql}
+       LIMIT 1`,
+      [companyId, ...vis.params],
+    );
+    const company = compRows?.[0];
+    if (!company) {
+      throw new NotFoundException('Company not found or access denied.');
+    }
+
+    await this.ensureAiResearchTable();
+
+    if (!refresh) {
+      const existing = await this.getCompanyAiResearch(user, companyId);
+      if (existing.cached && existing.research) {
+        return existing;
+      }
+    }
+
+    const prompt = [
+      `You are a B2B export sales intelligence researcher for Earthfoam (Sri Lankan manufacturer of GOLS-certified organic & natural latex foam cores, sheets, mattress toppers, and pillows sold to mattress/bedding brands, OEMs, and retailers worldwide).`,
+      `Use Google Search to research this company:`,
+      `- Name: "${company.name}"`,
+      company.country ? `- Country: ${company.country}` : '',
+      company.city ? `- City: ${company.city}` : '',
+      company.website ? `- Website: ${company.website}` : '',
+      company.email_domains ? `- Email domain(s): ${company.email_domains}` : '',
+      company.customer_type ? `- CRM Stage: ${company.customer_type}` : '',
+      company.notes ? `- CRM Notes: ${String(company.notes).slice(0, 300)}` : '',
+      ``,
+      `Return ONLY valid JSON (no markdown fences, no commentary) matching this exact schema:`,
+      `{`,
+      `  "icp_score": 0 to 100 integer representing how well they fit Earthfoam as a B2B buyer of latex foam/toppers/pillows/cores,`,
+      `  "icp_tier": "HIGH" | "MEDIUM" | "LOW",`,
+      `  "icp_reason": "1 concise sentence explaining why they fit (or don't fit) Earthfoam.",`,
+      `  "company_summary": "2 concise sentences summarizing who they are and their market.",`,
+      `  "business_model": "e.g. DTC Mattress Brand / Mattress Manufacturer / Bedding Retailer / Foam Distributor / Hospitality Supplier",`,
+      `  "products_sold": ["3 to 6 concise product categories they sell"],`,
+      `  "latex_organic_signals": "1 concise sentence on whether they already sell natural latex, organic, or GOLS/GOTS bedding.",`,
+      `  "recommended_earthfoam_products": ["2 to 4 Earthfoam products to pitch: e.g. GOLS Organic Latex Cores, Natural Latex Toppers, Latex Sheets, Contour/Shredded Pillows"],`,
+      `  "pitch_angle": "1-2 concise sentences on the best B2B pitch angle for Earthfoam.",`,
+      `  "suggested_outreach_draft": "Short 4-5 sentence professional B2B outreach email body (no subject line) tailored to their products."`,
+      `}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const { parsed, sources, model } = await this.callGeminiGrounded(prompt);
+
+    const score = Math.max(0, Math.min(100, Math.round(Number(parsed?.icp_score) || 0)));
+    const rawTier = String(parsed?.icp_tier || '').toUpperCase();
+    const icpTier =
+      rawTier === 'HIGH' || rawTier === 'MEDIUM' || rawTier === 'LOW'
+        ? rawTier
+        : score >= 75
+          ? 'HIGH'
+          : score >= 45
+            ? 'MEDIUM'
+            : 'LOW';
+
+    const research = {
+      icp_score: score,
+      icp_tier: icpTier,
+      icp_reason: String(parsed?.icp_reason || ''),
+      company_summary: String(parsed?.company_summary || ''),
+      business_model: String(parsed?.business_model || 'B2B Prospect'),
+      products_sold: Array.isArray(parsed?.products_sold) ? parsed.products_sold.slice(0, 8) : [],
+      latex_organic_signals: String(parsed?.latex_organic_signals || ''),
+      recommended_earthfoam_products: Array.isArray(parsed?.recommended_earthfoam_products)
+        ? parsed.recommended_earthfoam_products.slice(0, 6)
+        : [],
+      pitch_angle: String(parsed?.pitch_angle || ''),
+      suggested_outreach_draft: String(parsed?.suggested_outreach_draft || ''),
+      sources,
+    };
+
+    await this.db.execute(
+      `INSERT INTO crm_company_ai_research
+         (company_id, icp_score, icp_tier, research_json, model, researched_by)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         icp_score = VALUES(icp_score),
+         icp_tier = VALUES(icp_tier),
+         research_json = VALUES(research_json),
+         model = VALUES(model),
+         researched_by = VALUES(researched_by),
+         researched_at = CURRENT_TIMESTAMP`,
+      [companyId, score, icpTier, JSON.stringify(research), model, user.id],
+    );
+
+    return {
+      cached: false,
+      company_id: companyId,
+      icp_score: score,
+      icp_tier: icpTier,
+      model,
+      researched_at: new Date().toISOString(),
+      research,
+    };
+  }
+
+  async searchAiProspects(
+    user: CrmAuthUser,
+    body: { prompt: string; country?: string; count?: number },
+  ) {
+    const queryText = String(body?.prompt || '').trim();
+    if (!queryText) {
+      throw new BadRequestException('Please enter a prospecting prompt.');
+    }
+    const countryFilter = String(body?.country || '').trim();
+    const count = Math.max(3, Math.min(12, Math.floor(Number(body?.count) || 8)));
+
+    const prompt = [
+      `You are a B2B export lead generation assistant for Earthfoam (Sri Lankan manufacturer of GOLS-certified organic & natural latex foam cores, sheets, mattress toppers, and pillows).`,
+      `Use Google Search to find ${count} real, currently active B2B companies matching this request:`,
+      `Query: "${queryText}"`,
+      countryFilter ? `Target Country/Region: "${countryFilter}"` : '',
+      ``,
+      `Rules:`,
+      `- Only include real companies with an official brand/company website (NO blogs, review sites, Wikipedia, Amazon/Walmart marketplaces, or business directories).`,
+      `- Prefer mattress brands, bedding manufacturers, sleep product companies, foam distributors, and organic/eco home retailers.`,
+      `- Return ONLY valid JSON (no markdown fences, no commentary) matching this exact schema:`,
+      `{`,
+      `  "search_summary": "1 short sentence summarizing what was found.",`,
+      `  "prospects": [`,
+      `    {`,
+      `      "name": "Company Name",`,
+      `      "website": "https://example.com",`,
+      `      "email_domain": "example.com",`,
+      `      "country": "Country Name",`,
+      `      "city": "City or null",`,
+      `      "business_type": "e.g. Organic Mattress Brand",`,
+      `      "icp_score": 0 to 100 integer,`,
+      `      "icp_tier": "HIGH" | "MEDIUM" | "LOW",`,
+      `      "summary": "1-2 short sentences on what they make or sell.",`,
+      `      "why_good_fit": "1 short sentence on why they fit Earthfoam.",`,
+      `      "recommended_products": ["Latex Cores", "Toppers"],`,
+      `      "public_email": "info@example.com or null if not publicly listed",`,
+      `      "suggested_outreach": "Short 3-4 sentence tailored cold intro email body (no subject line)."`,
+      `    }`,
+      `  ]`,
+      `}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const { parsed, sources, model } = await this.callGeminiGrounded(prompt);
+    const rawProspects: any[] = Array.isArray(parsed?.prospects) ? parsed.prospects : [];
+
+    // Cross-check against existing CRM companies to flag duplicates
+    const existingRows = await this.db.query<any[]>(
+      `SELECT id, name, normalized_name, email_domains
+       FROM crm_companies
+       WHERE deleted_at IS NULL AND erp_company_id = ?`,
+      [user.erp_company_id || 3],
+    );
+
+    const byNormName = new Map<string, number>();
+    const byDomain = new Map<string, number>();
+    for (const r of existingRows || []) {
+      if (r.normalized_name) byNormName.set(String(r.normalized_name), Number(r.id));
+      for (const dom of splitCsv(r.email_domains)) {
+        byDomain.set(dom.toLowerCase(), Number(r.id));
+      }
+    }
+
+    const prospects = rawProspects.map((p) => {
+      const name = String(p?.name || '').trim();
+      const norm = normalizeCompanyName(name);
+      const rawDom = String(p?.email_domain || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .replace(/^www\./, '')
+        .split('/')[0];
+      const existingId =
+        (norm && byNormName.get(norm)) || (rawDom && byDomain.get(rawDom)) || null;
+
+      const score = Math.max(0, Math.min(100, Math.round(Number(p?.icp_score) || 0)));
+      const rawTier = String(p?.icp_tier || '').toUpperCase();
+      const icpTier =
+        rawTier === 'HIGH' || rawTier === 'MEDIUM' || rawTier === 'LOW'
+          ? rawTier
+          : score >= 75
+            ? 'HIGH'
+            : score >= 45
+              ? 'MEDIUM'
+              : 'LOW';
+
+      return {
+        name,
+        website: p?.website ? String(p.website).trim() : null,
+        email_domain: rawDom || null,
+        country: p?.country ? String(p.country).trim() : countryFilter || null,
+        city: p?.city ? String(p.city).trim() : null,
+        business_type: String(p?.business_type || 'B2B Prospect'),
+        icp_score: score,
+        icp_tier: icpTier,
+        summary: String(p?.summary || ''),
+        why_good_fit: String(p?.why_good_fit || ''),
+        recommended_products: Array.isArray(p?.recommended_products)
+          ? p.recommended_products.slice(0, 4)
+          : [],
+        public_email: p?.public_email ? String(p.public_email).trim() : null,
+        suggested_outreach: String(p?.suggested_outreach || ''),
+        already_in_crm: Boolean(existingId),
+        existing_company_id: existingId,
+      };
+    });
+
+    return {
+      search_summary: String(parsed?.search_summary || `Found ${prospects.length} prospects.`),
+      count: prospects.length,
+      model,
+      sources,
+      prospects,
     };
   }
 }

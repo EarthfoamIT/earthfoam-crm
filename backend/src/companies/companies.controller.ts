@@ -94,6 +94,15 @@ export class CompaniesController {
   }
 
   @RequirePermission('companies', 'VIEW')
+  @Post('ai-prospects/search')
+  searchAiProspects(
+    @CurrentUser() user: CrmAuthUser,
+    @Body() body: { prompt: string; country?: string; count?: number },
+  ) {
+    return this.companies.searchAiProspects(user, body);
+  }
+
+  @RequirePermission('companies', 'VIEW')
   @Get(':id')
   getOne(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
     return this.companies.getOne(user, Number(id));
@@ -110,9 +119,25 @@ export class CompaniesController {
   summarizeEmails(
     @CurrentUser() user: CrmAuthUser,
     @Param('id') id: string,
-    @Body() body: { count?: number },
+    @Body() body: { count?: number; mode?: 'short' | 'detailed' },
   ) {
-    return this.companies.summarizeCompanyEmails(user, Number(id), body?.count);
+    return this.companies.summarizeCompanyEmails(user, Number(id), body?.count, body?.mode);
+  }
+
+  @RequirePermission('companies', 'VIEW')
+  @Get(':id/ai-research')
+  getAiResearch(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
+    return this.companies.getCompanyAiResearch(user, Number(id));
+  }
+
+  @RequirePermission('companies', 'VIEW')
+  @Post(':id/ai-research')
+  runAiResearch(
+    @CurrentUser() user: CrmAuthUser,
+    @Param('id') id: string,
+    @Body() body: { refresh?: boolean },
+  ) {
+    return this.companies.researchCompanyWithAi(user, Number(id), Boolean(body?.refresh));
   }
 
   @RequirePermission('companies', 'EDIT')

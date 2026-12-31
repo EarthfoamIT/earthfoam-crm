@@ -19,6 +19,7 @@ interface EmailAiSummaryResult {
   inbound_count: number;
   outbound_count: number;
   date_range: { from: string; to: string } | null;
+  mode?: 'short' | 'detailed';
   model?: string;
   message?: string;
   summary: {
@@ -79,6 +80,7 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
   compact = false,
 }) => {
   const [countInput, setCountInput] = useState<string>('5');
+  const [mode, setMode] = useState<'short' | 'detailed'>('short');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<EmailAiSummaryResult | null>(null);
@@ -89,12 +91,14 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
   useEffect(() => {
     setData(null);
     setError(null);
+    setMode('short');
     setCollapsed(false);
     setShowDraft(false);
     setCopied(false);
   }, [companyId]);
 
-  const handleSummarize = async () => {
+  const handleSummarize = async (overrideMode?: 'short' | 'detailed') => {
+    const targetMode = overrideMode || mode;
     const parsed = parseInt(countInput, 10);
     const count = Number.isFinite(parsed) ? Math.max(1, Math.min(50, parsed)) : 5;
     setCountInput(String(count));
@@ -105,7 +109,10 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
     setCopied(false);
 
     try {
-      const res = await api.post(`/companies/${companyId}/emails/summarize`, { count });
+      const res = await api.post(`/companies/${companyId}/emails/summarize`, {
+        count,
+        mode: targetMode,
+      });
       setData(res.data);
     } catch (err: any) {
       setError(
@@ -155,10 +162,33 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
             <span>emails</span>
           </div>
 
+          <div className="inline-flex items-center rounded-lg border border-border bg-surface-subtle p-0.5">
+            {(['short', 'detailed'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                disabled={loading || noEmails}
+                onClick={() => {
+                  setMode(m);
+                  if (data?.summary && m !== (data.mode || mode) && !loading && !noEmails) {
+                    handleSummarize(m);
+                  }
+                }}
+                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold capitalize transition-colors ${
+                  mode === m
+                    ? 'bg-white text-ink shadow-sm'
+                    : 'text-muted hover:text-ink'
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+
           <Button
             variant="tonal"
             size="sm"
-            onClick={handleSummarize}
+            onClick={() => handleSummarize()}
             disabled={loading || noEmails}
           >
             {loading ? (
@@ -283,7 +313,11 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
               <div className="bg-white rounded-lg p-2 border border-border-subtle space-y-1">
                 <div className="text-[11px] font-extrabold text-ink">Key Points</div>
                 <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-body leading-snug">
-                  {data.summary.key_points.slice(0, 4).map((pt, idx) => (
+                  {(
+                    (data.mode || mode) === 'short'
+                      ? data.summary.key_points.slice(0, 4)
+                      : data.summary.key_points
+                  ).map((pt, idx) => (
                     <li key={idx}>{pt}</li>
                   ))}
                 </ul>
@@ -294,7 +328,11 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
               <div className="bg-white rounded-lg p-2 border border-border-subtle space-y-1">
                 <div className="text-[11px] font-extrabold text-ink">Next Steps</div>
                 <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-body leading-snug">
-                  {data.summary.next_steps.slice(0, 3).map((step, idx) => (
+                  {(
+                    (data.mode || mode) === 'short'
+                      ? data.summary.next_steps.slice(0, 3)
+                      : data.summary.next_steps
+                  ).map((step, idx) => (
                     <li key={idx}>{step}</li>
                   ))}
                 </ul>

@@ -38,6 +38,7 @@ import {
 import type { HeaderFilterValue } from '@/components/ui/DataTable';
 import { EmailMessageCard } from '@/components/EmailMessageCard';
 import { EmailAiSummary } from '@/components/EmailAiSummary';
+import { CompanyAiResearch } from '@/components/CompanyAiResearch';
 import { formatDate, formatDateTime } from '@/lib/date';
 import { normalizeThreadSubject } from '@/lib/emailFormat';
 
@@ -1010,6 +1011,12 @@ export const CompaniesPage: React.FC = () => {
                       </div>
                     </div>
                   </div>
+
+                  {/* AI Company Research & ICP Fit */}
+                  <CompanyAiResearch
+                    companyId={detail.company.id}
+                    companyName={detail.company.name}
+                  />
 
                   {/* Contacts CRUD */}
                   <div>

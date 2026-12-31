@@ -12,6 +12,7 @@ import {
   Menu,
   Search,
   Settings,
+  Sparkles,
   Users,
   X,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/companies', label: 'Companies', icon: Building2, module: 'companies' },
+  { to: '/prospecting', label: 'AI Prospecting', icon: Sparkles, module: 'companies' },
   { to: '/people', label: 'People', icon: Users, module: 'people' },
   { to: '/opportunities', label: 'Opportunities', icon: Kanban, module: 'opportunities' },
   { to: '/emails', label: 'Customer Emails', icon: Inbox, module: 'companies' },

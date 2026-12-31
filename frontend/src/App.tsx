@@ -13,6 +13,7 @@ import { SettingsPage } from '@/pages/SettingsPage';
 import { TasksPage } from '@/pages/TasksPage';
 import { EmailsPage } from '@/pages/EmailsPage';
 import { EventsPage } from '@/pages/EventsPage';
+import { AiProspectingPage } from '@/pages/AiProspectingPage';
 import {
   CrmServiceHomePage,
   PrivacyPolicyPage,
@@ -58,6 +59,7 @@ export default function App() {
             >
               <Route index element={<DashboardPage />} />
               <Route path="companies" element={<CompaniesPage />} />
+              <Route path="prospecting" element={<AiProspectingPage />} />
               <Route path="people" element={<PeoplePage />} />
               <Route path="opportunities" element={<OpportunitiesPage />} />
               <Route path="emails" element={<EmailsPage />} />
