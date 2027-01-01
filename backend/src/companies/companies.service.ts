@@ -7,6 +7,7 @@ import { ErpBridgeService } from '../erp-bridge/erp-bridge.service';
 import {
   CrmAuthUser,
   buildCompanyVisibilityWhere,
+  isInternalStaffEmail,
   normalizeCompanyName,
   sanitizeEmailDomains,
   splitCsv,
@@ -924,11 +925,17 @@ export class CompaniesService {
     let updatedExisting = 0;
     let contactsAdded = 0;
 
-    const countryRows = await this.db.query<any[]>(
-      `SELECT country, region, subregion FROM crm_countries`,
-    );
+    const [countryRows, userEmailRows] = await Promise.all([
+      this.db.query<any[]>(`SELECT country, region, subregion FROM crm_countries`),
+      this.db.query<any[]>(
+        `SELECT LOWER(TRIM(email)) AS email FROM crm_users WHERE email IS NOT NULL AND email <> ''`,
+      ),
+    ]);
     const geoMap = new Map(
       countryRows.map((g) => [String(g.country).toLowerCase(), g]),
+    );
+    const crmUserEmails = new Set(
+      (userEmailRows || []).map((u) => String(u.email || '').trim().toLowerCase()).filter(Boolean),
     );
 
     for (const div of divisions) {
@@ -950,7 +957,7 @@ export class CompaniesService {
           [div, erpId, norm, erpId],
         );
 
-        const parsedEmails = Array.from(
+        const rawEmails = Array.from(
           new Set(
             String(erp.email || '')
               .split(/[;,\s]+/)
@@ -958,7 +965,13 @@ export class CompaniesService {
               .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)),
           ),
         );
+        const parsedEmails = rawEmails.filter((em) => !isInternalStaffEmail(em, crmUserEmails));
         const { valid: parsedDomains } = sanitizeEmailDomains(parsedEmails.join(','));
+
+        // Skip creating a brand-new company if ERP only lists internal staff / CRM user emails
+        if (!existing?.[0] && rawEmails.length > 0 && parsedEmails.length === 0) {
+          continue;
+        }
 
         let companyId: number;
         if (existing?.[0]) {
@@ -1597,9 +1610,27 @@ export class CompaniesService {
 
     const email = String(payload?.email || '').trim().toLowerCase() || null;
     const phone = String(payload?.phone || '').trim() || null;
+    let isStaffEmail = false;
+    if (email) {
+      if (isInternalStaffEmail(email)) {
+        isStaffEmail = true;
+      } else {
+        const userRows = await this.db.query<any[]>(
+          `SELECT 1 FROM crm_users WHERE LOWER(TRIM(email)) = ? LIMIT 1`,
+          [email],
+        );
+        isStaffEmail = Boolean(userRows?.[0]);
+      }
+    }
+    if (isStaffEmail && !existing?.[0]) {
+      return { skipped: true, reason: 'internal-staff-email' };
+    }
+    const contactEmail = isStaffEmail ? null : email;
     const domain =
-      email && email.includes('@') && !['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'earthfoam.com', 'earthfoam.lk'].includes(email.split('@')[1])
-        ? email.split('@')[1]
+      contactEmail &&
+      contactEmail.includes('@') &&
+      !['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com'].includes(contactEmail.split('@')[1])
+        ? contactEmail.split('@')[1]
         : null;
 
     let crmCompanyId: number;
@@ -1681,8 +1712,8 @@ export class CompaniesService {
       action = 'created';
     }
 
-    if (email || phone) {
-      const emailTaken = email ? await this.isContactEmailTaken(email) : false;
+    if (contactEmail || phone) {
+      const emailTaken = contactEmail ? await this.isContactEmailTaken(contactEmail) : false;
       const dupCt =
         !emailTaken && phone
           ? await this.db.query<any[]>(
@@ -1702,7 +1733,7 @@ export class CompaniesService {
           `INSERT INTO crm_contacts
             (company_id, erp_company_id, full_name, role_tag, email, phone, country, region, team_id, visibility)
            VALUES (?, ?, ?, 'PRIMARY', ?, ?, ?, ?, ?, 'TEAM')`,
-          [crmCompanyId, erpCompanyId, name, email, phone, country, region, contactTeamId],
+          [crmCompanyId, erpCompanyId, name, contactEmail, phone, country, region, contactTeamId],
         );
       }
     }

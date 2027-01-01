@@ -84,6 +84,23 @@ const BLOCKED_COMPANY_DOMAINS = new Set([
   'hexagonasia.com',
 ]);
 
+export const INTERNAL_STAFF_DOMAINS = new Set([
+  'earthfoam.com',
+  'earthfoam.lk',
+  'hexagonasia.com',
+]);
+
+export function isInternalStaffEmail(
+  email: string | null | undefined,
+  crmUserEmails?: Set<string>,
+): boolean {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean || !clean.includes('@')) return false;
+  if (crmUserEmails && crmUserEmails.has(clean)) return true;
+  const domain = clean.split('@').pop() || '';
+  return INTERNAL_STAFF_DOMAINS.has(domain);
+}
+
 export function normalizeCompanyName(name: string): string {
   return String(name || '')
     .toLowerCase()
