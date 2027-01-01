@@ -1518,11 +1518,17 @@ export class CompaniesService {
     companyId: number,
     rawCount?: number,
     rawMode?: string,
+    rawEmailIds?: number[],
   ) {
     if (!Number.isFinite(companyId) || companyId <= 0) {
       throw new BadRequestException('Invalid company ID.');
     }
     const mode: 'short' | 'detailed' = rawMode === 'detailed' ? 'detailed' : 'short';
+    const selectedIds = Array.isArray(rawEmailIds)
+      ? Array.from(
+          new Set(rawEmailIds.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0)),
+        ).slice(0, 60)
+      : [];
 
     const vis = buildCompanyVisibilityWhere(user, 'c', null);
     const compRows = await this.db.query<any[]>(
@@ -1538,6 +1544,13 @@ export class CompaniesService {
     }
 
     const count = Math.max(1, Math.min(50, Math.floor(Number(rawCount) || 5)));
+
+    const whereClause =
+      selectedIds.length > 0
+        ? `e.company_id = ? AND e.id IN (${selectedIds.map(() => '?').join(',')})`
+        : `e.company_id = ?`;
+    const queryParams = selectedIds.length > 0 ? [companyId, ...selectedIds] : [companyId];
+    const limitClause = selectedIds.length > 0 ? '' : `LIMIT ${count}`;
 
     const recentEmails = await this.db.query<any[]>(
       `SELECT
@@ -1555,10 +1568,10 @@ export class CompaniesService {
        LEFT JOIN crm_mail_accounts ma ON ma.id = e.mail_account_id
        LEFT JOIN crm_users u ON u.id = ma.user_id
        LEFT JOIN crm_contacts ct ON ct.id = e.contact_id
-       WHERE e.company_id = ?
+       WHERE ${whereClause}
        ORDER BY e.sent_at DESC
-       LIMIT ${count}`,
-      [companyId],
+       ${limitClause}`,
+      queryParams,
     );
 
     if (!recentEmails || recentEmails.length === 0) {
@@ -1608,11 +1621,16 @@ export class CompaniesService {
       })
       .join('\n\n');
 
+    const selectionNote =
+      selectedIds.length > 0
+        ? `These ${chronological.length} email(s) come from selected conversation threads (e.g. pricing, samples, orders) — weave them together into one cohesive customer story.`
+        : `Analyze the last ${chronological.length} email(s) with customer "${company.name}" (${company.country || 'Unknown country'}, Type: ${company.customer_type}).`;
+
     const prompt =
       mode === 'detailed'
         ? [
             `You are a B2B export sales assistant for Earthfoam (natural latex foam & bedding manufacturer).`,
-            `Analyze the last ${chronological.length} email(s) with customer "${company.name}" (${company.country || 'Unknown country'}, Type: ${company.customer_type}).`,
+            selectionNote,
             `Stats: ${inboundCount} inbound (from customer), ${outboundCount} outbound (from Earthfoam).`,
             `Provide a thorough, well-structured B2B account summary covering all important commercial & technical details.`,
             ``,

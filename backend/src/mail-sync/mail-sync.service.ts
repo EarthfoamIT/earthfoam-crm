@@ -48,6 +48,11 @@ function isGmailQuotaError(err: any): boolean {
   );
 }
 
+function isInternalAddress(addr?: string | null): boolean {
+  const dom = String(addr || '').trim().toLowerCase().split('@')[1] || '';
+  return INTERNAL_DOMAINS.has(dom);
+}
+
 function extractEmailAddresses(raw?: string | null): string[] {
   if (!raw) return [];
   const matches = String(raw).match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) || [];
@@ -433,7 +438,7 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
 
     const byEmail = new Map<string, { companyId: number | null; contactId: number }>();
     for (const c of contacts) {
-      if (c.email) {
+      if (c.email && !isInternalAddress(c.email)) {
         byEmail.set(c.email, {
           companyId: c.company_id ? Number(c.company_id) : null,
           contactId: Number(c.id),
@@ -824,7 +829,13 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
               const fromAddr = String(env?.from?.[0]?.address || '').toLowerCase();
               const toAddrs = (env?.to || []).map((a: any) => String(a.address || '').toLowerCase()).filter(Boolean);
 
-              const candidates = box === 'Sent' ? toAddrs : [fromAddr];
+              const allParticipants = [fromAddr, ...toAddrs].filter(Boolean);
+              if (allParticipants.length > 0 && allParticipants.every((a) => isInternalAddress(a))) {
+                continue;
+              }
+              const candidates = (box === 'Sent' ? toAddrs : [fromAddr]).filter(
+                (addr) => addr && !isInternalAddress(addr),
+              );
               let match: { companyId: number | null; contactId: number | null } | null = null;
               for (const addr of candidates) {
                 if (byEmail.has(addr)) {

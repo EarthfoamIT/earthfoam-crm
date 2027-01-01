@@ -164,9 +164,15 @@ export class CompaniesController {
   summarizeEmails(
     @CurrentUser() user: CrmAuthUser,
     @Param('id') id: string,
-    @Body() body: { count?: number; mode?: 'short' | 'detailed' },
+    @Body() body: { count?: number; mode?: 'short' | 'detailed'; emailIds?: number[] },
   ) {
-    return this.companies.summarizeCompanyEmails(user, Number(id), body?.count, body?.mode);
+    return this.companies.summarizeCompanyEmails(
+      user,
+      Number(id),
+      body?.count,
+      body?.mode,
+      body?.emailIds,
+    );
   }
 
   @RequirePermission('companies', 'VIEW')

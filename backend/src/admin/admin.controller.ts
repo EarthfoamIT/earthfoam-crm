@@ -114,8 +114,12 @@ export class AdminController {
   }
 
   @Patch('activities/:id')
-  updateActivityNote(@Param('id') id: string, @Body() body: { body?: string | null }) {
-    return this.admin.updateActivityNote(Number(id), body?.body);
+  updateActivityNote(
+    @CurrentUser() user: CrmAuthUser,
+    @Param('id') id: string,
+    @Body() body: { body?: string | null },
+  ) {
+    return this.admin.updateActivityNote(user, Number(id), body?.body);
   }
 
   @Get('tasks')
@@ -124,8 +128,8 @@ export class AdminController {
   }
 
   @Patch('tasks/:id/toggle')
-  toggleTask(@Param('id') id: string) {
-    return this.admin.toggleTask(Number(id));
+  toggleTask(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
+    return this.admin.toggleTask(user, Number(id));
   }
 
   @Get('dashboard/summary')

@@ -45,6 +45,9 @@ interface EmailAiSummaryProps {
   companyName?: string;
   totalEmails?: number;
   compact?: boolean;
+  selectedEmailIds?: number[];
+  selectedThreadCount?: number;
+  onClearSelection?: () => void;
 }
 
 function sentimentTone(label?: string): 'success' | 'warning' | 'danger' | 'neutral' {
@@ -78,6 +81,9 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
   companyName,
   totalEmails,
   compact = false,
+  selectedEmailIds,
+  selectedThreadCount,
+  onClearSelection,
 }) => {
   const [countInput, setCountInput] = useState<string>('5');
   const [mode, setMode] = useState<'short' | 'detailed'>('short');
@@ -97,6 +103,8 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
     setCopied(false);
   }, [companyId]);
 
+  const hasSelection = Boolean(selectedEmailIds && selectedEmailIds.length > 0);
+
   const handleSummarize = async (overrideMode?: 'short' | 'detailed') => {
     const targetMode = overrideMode || mode;
     const parsed = parseInt(countInput, 10);
@@ -109,10 +117,10 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
     setCopied(false);
 
     try {
-      const res = await api.post(`/companies/${companyId}/emails/summarize`, {
-        count,
-        mode: targetMode,
-      });
+      const payload = hasSelection
+        ? { emailIds: selectedEmailIds, mode: targetMode }
+        : { count, mode: targetMode };
+      const res = await api.post(`/companies/${companyId}/emails/summarize`, payload);
       setData(res.data);
     } catch (err: any) {
       setError(
@@ -141,26 +149,44 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
       {/* Inline Control Bar */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex items-center gap-1.5 text-xs text-body font-medium">
-            <Sparkles className="w-3.5 h-3.5 text-brand-text shrink-0" />
-            <span>Analyze last</span>
-            <input
-              type="number"
-              min={1}
-              max={50}
-              value={countInput}
-              onChange={(e) => setCountInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !loading && !noEmails) {
-                  e.preventDefault();
-                  handleSummarize();
-                }
-              }}
-              aria-label="Number of recent emails to summarize"
-              className="w-14 h-7 rounded-lg border border-border px-2 text-xs font-bold text-ink text-center bg-white focus:outline-none focus:border-brand"
-            />
-            <span>emails</span>
-          </div>
+          {hasSelection ? (
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-text bg-brand-bg/70 border border-brand/25 px-2.5 py-1 rounded-lg">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {selectedThreadCount || 1} thread(s) · {selectedEmailIds!.length} email(s)
+              </span>
+              {onClearSelection ? (
+                <button
+                  type="button"
+                  onClick={onClearSelection}
+                  className="ml-1 underline text-[11px] text-muted hover:text-ink"
+                >
+                  Clear
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 text-xs text-body font-medium">
+              <Sparkles className="w-3.5 h-3.5 text-brand-text shrink-0" />
+              <span>Analyze last</span>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                value={countInput}
+                onChange={(e) => setCountInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !loading && !noEmails) {
+                    e.preventDefault();
+                    handleSummarize();
+                  }
+                }}
+                aria-label="Number of recent emails to summarize"
+                className="w-14 h-7 rounded-lg border border-border px-2 text-xs font-bold text-ink text-center bg-white focus:outline-none focus:border-brand"
+              />
+              <span>emails</span>
+            </div>
+          )}
 
           <div className="inline-flex items-center rounded-lg border border-border bg-surface-subtle p-0.5">
             {(['short', 'detailed'] as const).map((m) => (
@@ -199,7 +225,7 @@ export const EmailAiSummary: React.FC<EmailAiSummaryProps> = ({
             ) : (
               <>
                 <Sparkles className="w-3.5 h-3.5" />
-                Summarize AI
+                {hasSelection ? 'Summarize Selected' : 'Summarize AI'}
               </>
             )}
           </Button>

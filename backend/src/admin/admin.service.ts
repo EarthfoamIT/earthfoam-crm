@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { DbService } from '../db/db.service';
 import { EventsService } from '../events/events.service';
@@ -489,22 +489,93 @@ export class AdminService {
     return { id: Number(res.insertId) };
   }
 
-  async updateActivityNote(id: number, noteBody?: string | null) {
+  private async canManageActivity(
+    user: CrmAuthUser,
+    row: {
+      created_by?: number | null;
+      assigned_to?: number | null;
+      company_erp_id?: number | null;
+    },
+  ): Promise<boolean> {
+    if (user.role === 'SUPER_ADMIN') return true;
+    if (user.role === 'DIVISION_ADMIN') {
+      return (
+        row.company_erp_id == null ||
+        Number(row.company_erp_id) === Number(user.erp_company_id ?? 3)
+      );
+    }
+    if (
+      Number(row.created_by) === Number(user.id) ||
+      Number(row.assigned_to) === Number(user.id)
+    ) {
+      return true;
+    }
+    if (user.role === 'MANAGER' && Array.isArray(user.teamIds) && user.teamIds.length > 0) {
+      const teamIds = user.teamIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+      const userIds = [row.assigned_to, row.created_by]
+        .map(Number)
+        .filter((n) => Number.isFinite(n) && n > 0);
+      if (teamIds.length > 0 && userIds.length > 0) {
+        const tmRows = await this.db.query<any[]>(
+          `SELECT 1 FROM crm_team_members
+           WHERE team_id IN (${teamIds.map(() => '?').join(',')})
+             AND user_id IN (${userIds.map(() => '?').join(',')})
+           LIMIT 1`,
+          [...teamIds, ...userIds],
+        );
+        return Boolean(tmRows?.[0]);
+      }
+    }
+    return false;
+  }
+
+  async updateActivityNote(user: CrmAuthUser, id: number, noteBody?: string | null) {
     const rows = await this.db.query<any[]>(
-      `SELECT id FROM crm_activities WHERE id = ? LIMIT 1`,
+      `SELECT a.id, a.created_by, a.assigned_to, c.erp_company_id AS company_erp_id
+       FROM crm_activities a
+       LEFT JOIN crm_companies c ON c.id = a.company_id
+       WHERE a.id = ?
+       LIMIT 1`,
       [id],
     );
     if (!rows?.[0]) throw new BadRequestException('Activity not found.');
+    if (!(await this.canManageActivity(user, rows[0]))) {
+      throw new ForbiddenException('You do not have permission to edit this activity.');
+    }
     const cleaned = String(noteBody ?? '').trim() || null;
     await this.db.execute(`UPDATE crm_activities SET body = ? WHERE id = ?`, [cleaned, id]);
     return { id, body: cleaned };
   }
 
   getTasks(user: CrmAuthUser) {
-    const whereUser =
-      user.role === 'SUPER_ADMIN' || user.role === 'DIVISION_ADMIN'
-        ? ''
-        : `AND (a.assigned_to = ${Number(user.id)} OR a.created_by = ${Number(user.id)})`;
+    let whereUser = '';
+    const params: any[] = [];
+
+    if (user.role === 'SUPER_ADMIN') {
+      whereUser = '';
+    } else if (user.role === 'DIVISION_ADMIN') {
+      const divId = Number(user.erp_company_id ?? 3);
+      whereUser = `AND (c.erp_company_id = ? OR (c.id IS NULL AND u.erp_company_id = ?))`;
+      params.push(divId, divId);
+    } else if (user.role === 'MANAGER' && Array.isArray(user.teamIds) && user.teamIds.length > 0) {
+      const teamIds = user.teamIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+      if (teamIds.length > 0) {
+        const placeholders = teamIds.map(() => '?').join(',');
+        whereUser = `AND (a.assigned_to = ? OR a.created_by = ? OR EXISTS (
+          SELECT 1 FROM crm_team_members tm
+          WHERE tm.team_id IN (${placeholders})
+            AND tm.user_id IN (a.assigned_to, a.created_by)
+        ))`;
+        params.push(user.id, user.id, ...teamIds);
+      } else {
+        whereUser = `AND (a.assigned_to = ? OR a.created_by = ?)`;
+        params.push(user.id, user.id);
+      }
+    } else {
+      whereUser = `AND (a.assigned_to = ? OR a.created_by = ?)`;
+      params.push(user.id, user.id);
+    }
+
     return this.db.query(
       `SELECT
         a.*,
@@ -527,15 +598,23 @@ export class AdminService {
          ${whereUser}
        ORDER BY a.completed_at IS NOT NULL, a.due_at IS NULL, a.due_at ASC, a.id DESC
        LIMIT 200`,
+      params,
     );
   }
 
-  async toggleTask(id: number) {
+  async toggleTask(user: CrmAuthUser, id: number) {
     const rows = await this.db.query<any[]>(
-      `SELECT id, completed_at FROM crm_activities WHERE id = ? AND activity_type = 'TASK' LIMIT 1`,
+      `SELECT a.id, a.completed_at, a.created_by, a.assigned_to, c.erp_company_id AS company_erp_id
+       FROM crm_activities a
+       LEFT JOIN crm_companies c ON c.id = a.company_id
+       WHERE a.id = ? AND a.activity_type = 'TASK'
+       LIMIT 1`,
       [id],
     );
     if (!rows?.[0]) throw new BadRequestException('Task not found.');
+    if (!(await this.canManageActivity(user, rows[0]))) {
+      throw new ForbiddenException('You do not have permission to update this task.');
+    }
     const next = rows[0].completed_at ? null : new Date();
     await this.db.execute(`UPDATE crm_activities SET completed_at = ? WHERE id = ?`, [next, id]);
     return { id, completed_at: next };

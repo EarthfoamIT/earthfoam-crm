@@ -343,17 +343,17 @@ export const CompaniesPage: React.FC = () => {
     }
 
     const threadList = Array.from(byThread.entries()).map(([key, msgs]) => {
-      const sortedAsc = [...msgs].sort(
-        (a, b) => new Date(a.sent_at).getTime() - new Date(b.sent_at).getTime(),
+      const sortedDesc = [...msgs].sort(
+        (a, b) => new Date(b.sent_at).getTime() - new Date(a.sent_at).getTime(),
       );
-      const latest = sortedAsc[sortedAsc.length - 1];
-      const reps = Array.from(new Set(sortedAsc.map((m) => m.rep_name).filter(Boolean)));
-      const hasAtt = sortedAsc.some((m) => m.has_attachments);
+      const latest = sortedDesc[0];
+      const reps = Array.from(new Set(sortedDesc.map((m) => m.rep_name).filter(Boolean)));
+      const hasAtt = sortedDesc.some((m) => m.has_attachments);
       return {
         key,
         subject: normalizeThreadSubject(latest.subject),
         latest,
-        messages: sortedAsc,
+        messages: sortedDesc,
         reps,
         hasAtt,
       };
@@ -1280,8 +1280,8 @@ export const CompaniesPage: React.FC = () => {
                           {isOpen ? (
                             <div className="p-2.5 space-y-2 bg-surface-subtle/40">
                               {thr.messages.map((m: any, idx: number) => {
-                                const isLast = idx === thr.messages.length - 1;
-                                const msgOpen = expandedMessages[m.id] ?? isLast;
+                                const isNewest = idx === 0;
+                                const msgOpen = expandedMessages[m.id] ?? isNewest;
                                 return (
                                   <EmailMessageCard
                                     key={m.id}

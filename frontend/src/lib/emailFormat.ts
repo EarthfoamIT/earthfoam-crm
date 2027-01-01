@@ -61,3 +61,103 @@ export function getInitials(label?: string | null): string {
   }
   return namePart.slice(0, 2).toUpperCase();
 }
+
+export function formatSmartEmailTime(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate()
+  ) {
+    return 'Yesterday';
+  }
+  if (d.getFullYear() === now.getFullYear()) {
+    return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export type ThreadTopicTone = 'brand' | 'info' | 'success' | 'warning' | 'neutral';
+
+export interface ThreadTopicTag {
+  label: string;
+  tone: ThreadTopicTone;
+}
+
+const TOPIC_RULES: Array<{ label: string; tone: ThreadTopicTone; re: RegExp }> = [
+  {
+    label: 'Pricing',
+    tone: 'brand',
+    re: /\b(price|pricing|quote|quotation|rate|cost|proforma|cif|fob|discount)\b/i,
+  },
+  {
+    label: 'Samples',
+    tone: 'info',
+    re: /\b(sample|samples|swatch|trial|test piece|prototype)\b/i,
+  },
+  {
+    label: 'PO / Order',
+    tone: 'success',
+    re: /\b(po|purchase order|order no|order confirmation|container|qty|quantity|production confirmation)\b/i,
+  },
+  {
+    label: 'Shipment',
+    tone: 'neutral',
+    re: /\b(ship|shipment|vessel|bl|bill of lading|eta|etd|tracking|freight|port|dispatch|delivery)\b/i,
+  },
+  {
+    label: 'QC / Spec',
+    tone: 'warning',
+    re: /\b(qc|quality|density|ild|spec|specification|firmness|complaint|defect|issue)\b/i,
+  },
+  {
+    label: 'Certificates',
+    tone: 'info',
+    re: /\b(gols|oeko|certif|coa|msds|test report|audit|organic)\b/i,
+  },
+];
+
+export function detectThreadTopics(
+  subject?: string | null,
+  snippet?: string | null,
+): ThreadTopicTag[] {
+  const haystack = `${subject || ''} ${snippet || ''}`.trim();
+  if (!haystack) return [];
+  const tags: ThreadTopicTag[] = [];
+  for (const rule of TOPIC_RULES) {
+    if (rule.re.test(haystack)) {
+      tags.push({ label: rule.label, tone: rule.tone });
+      if (tags.length >= 2) break;
+    }
+  }
+  return tags;
+}
+
+export function parseRecipientSummary(
+  toRaw?: string | null,
+  ccRaw?: string | null,
+): { primary: string; extraCount: number; allTo: string[]; allCc: string[] } {
+  const splitList = (raw?: string | null) =>
+    String(raw || '')
+      .split(/[,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const allTo = splitList(toRaw);
+  const allCc = splitList(ccRaw);
+  const total = allTo.length + allCc.length;
+  const primary = allTo[0] || allCc[0] || '';
+  const extraCount = Math.max(0, total - (primary ? 1 : 0));
+  return { primary, extraCount, allTo, allCc };
+}

@@ -33,6 +33,7 @@ export const CampaignsPage: React.FC = () => {
     '<p>Dear {{first_name}},</p><p>Warm greetings from Earthfoam!</p>',
   );
   const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [confirmLogOpen, setConfirmLogOpen] = useState(false);
   const [tplName, setTplName] = useState('');
   const [tplCategory, setTplCategory] = useState('Product Launch');
   const [sending, setSending] = useState(false);
@@ -233,9 +234,6 @@ export const CampaignsPage: React.FC = () => {
 
   const handleSendCampaign = async () => {
     if (!subject.trim() || !(preview?.eligibleCount > 0)) return;
-    if (!window.confirm(`Send campaign "${subject}" to ${preview.eligibleCount} recipient(s)?`)) {
-      return;
-    }
     setSending(true);
     setSendMsg('');
     try {
@@ -251,7 +249,10 @@ export const CampaignsPage: React.FC = () => {
         subject: subject.trim(),
         body_html: bodyHtml,
       });
-      setSendMsg(`Campaign #${res.data.id} sent to ${res.data.sent_count} recipient(s).`);
+      setSendMsg(
+        `Logged manual BCC campaign #${res.data.id} for ${res.data.sent_count} recipient(s) in CRM history. Remember to send the email from your own mailbox using the BCC list.`,
+      );
+      setConfirmLogOpen(false);
       qc.invalidateQueries({ queryKey: ['campaign-history'] });
     } finally {
       setSending(false);
@@ -798,17 +799,22 @@ export const CampaignsPage: React.FC = () => {
             </div>
 
             {canFullCampaigns ? (
-              <Button
-                variant="primary"
-                loading={sending}
-                disabled={!subject.trim() || !(preview?.eligibleCount > 0)}
-                onClick={handleSendCampaign}
-              >
-                <Send className="w-3.5 h-3.5" />
-                Send Campaign ({preview?.eligibleCount || 0})
-              </Button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button
+                  variant="primary"
+                  loading={sending}
+                  disabled={!subject.trim() || !(preview?.eligibleCount > 0)}
+                  onClick={() => setConfirmLogOpen(true)}
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Log Manual BCC Send ({preview?.eligibleCount || 0})
+                </Button>
+                <span className="text-[11px] text-muted">
+                  Records this campaign in CRM history after you send via your own mailbox BCC.
+                </span>
+              </div>
             ) : (
-              <StatusChip label="Bulk send requires Full Access" tone="neutral" />
+              <StatusChip label="Bulk campaign logging requires Full Access" tone="neutral" />
             )}
           </div>
         </Card>
@@ -972,6 +978,38 @@ export const CampaignsPage: React.FC = () => {
             <div className="font-bold text-muted mb-1">Preview:</div>
             <div dangerouslySetInnerHTML={{ __html: sigHtml || '<em>No signature</em>' }} />
           </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={confirmLogOpen}
+        onClose={() => setConfirmLogOpen(false)}
+        title="Log Manual BCC Campaign"
+        subtitle={`Subject: ${subject || '(No subject)'}`}
+        footer={
+          <>
+            <Button
+              variant="outlined"
+              disabled={sending}
+              onClick={() => setConfirmLogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button variant="primary" loading={sending} onClick={handleSendCampaign}>
+              Confirm &amp; Log in CRM
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2 text-xs text-body">
+          <p className="font-semibold text-ink">
+            Earthfoam CRM does not automatically send bulk emails.
+          </p>
+          <p>
+            Copy the BCC email list from <strong>Tab 1 (Audience &amp; BCC)</strong> and send the
+            message from your Gmail or IceWarp mailbox, then confirm here to record this campaign
+            on <strong>{preview?.eligibleCount || 0}</strong> recipient timeline(s).
+          </p>
         </div>
       </Modal>
     </div>

@@ -1,9 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, MoreHorizontal, Paperclip, Pin } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  MoreHorizontal,
+  Paperclip,
+  Pin,
+} from 'lucide-react';
 import api from '@/lib/api';
-import { StatusChip } from '@/components/ui';
+import { Button, Modal, StatusChip } from '@/components/ui';
 import { formatDateTime } from '@/lib/date';
-import { getInitials, splitQuotedReply } from '@/lib/emailFormat';
+import { getInitials, parseRecipientSummary, splitQuotedReply } from '@/lib/emailFormat';
 
 interface EmailMessageCardProps {
   message: any;
@@ -21,11 +29,22 @@ export const EmailMessageCard: React.FC<EmailMessageCardProps> = ({
   compact = false,
 }) => {
   const [showQuoted, setShowQuoted] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
+  const [previewAtt, setPreviewAtt] = useState<{
+    filename: string;
+    url: string;
+    kind: 'image' | 'pdf';
+  } | null>(null);
 
   const isInbound = m.direction === 'INBOUND';
   const senderLabel = isInbound
     ? m.contact_name || m.from_email || 'Customer'
     : m.rep_name || m.from_email || 'Earthfoam';
+
+  const recipientSummary = useMemo(
+    () => parseRecipientSummary(m.to_emails, m.cc_emails),
+    [m.to_emails, m.cc_emails],
+  );
 
   const { mainText, quotedText } = useMemo(
     () => splitQuotedReply(m.body_text || m.snippet || ''),
@@ -100,12 +119,60 @@ export const EmailMessageCard: React.FC<EmailMessageCardProps> = ({
                 {previewLine || '(no content)'}
               </div>
             ) : (
-              <div className="text-[11px] text-muted mt-0.5 space-y-0.5">
-                <div className="truncate">
-                  From: {m.from_email}
-                  {m.to_emails ? ` · To: ${m.to_emails}` : ''}
+              <div className="text-[11px] text-muted mt-0.5 space-y-1">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="truncate">
+                    {recipientSummary.primary
+                      ? `To: ${recipientSummary.primary}${
+                          recipientSummary.extraCount > 0
+                            ? ` +${recipientSummary.extraCount}`
+                            : ''
+                        }`
+                      : `From: ${m.from_email || 'Unknown'}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowDetails((v) => !v);
+                    }}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-surface-muted hover:bg-border/60 text-[10px] font-semibold text-body"
+                  >
+                    {showDetails ? 'Hide details' : 'Details'}
+                    <ChevronDown
+                      className={`w-2.5 h-2.5 transition-transform ${
+                        showDetails ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
                 </div>
-                {m.cc_emails ? <div className="truncate">CC: {m.cc_emails}</div> : null}
+                {showDetails ? (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="mt-1 rounded-lg bg-surface-subtle border border-border-subtle p-2 text-[11px] text-body space-y-0.5 select-text cursor-text"
+                  >
+                    <div>
+                      <span className="font-semibold text-muted">From: </span>
+                      {m.from_email || '—'}
+                    </div>
+                    {recipientSummary.allTo.length > 0 ? (
+                      <div>
+                        <span className="font-semibold text-muted">To: </span>
+                        {recipientSummary.allTo.join(', ')}
+                      </div>
+                    ) : null}
+                    {recipientSummary.allCc.length > 0 ? (
+                      <div>
+                        <span className="font-semibold text-muted">Cc: </span>
+                        {recipientSummary.allCc.join(', ')}
+                      </div>
+                    ) : null}
+                    <div>
+                      <span className="font-semibold text-muted">Date: </span>
+                      {formatDateTime(m.sent_at)}
+                    </div>
+                  </div>
+                ) : null}
               </div>
             )}
           </div>
@@ -143,7 +210,7 @@ export const EmailMessageCard: React.FC<EmailMessageCardProps> = ({
             compact ? 'px-3 py-2.5 pl-12' : 'px-4 py-3 pl-[52px]'
           }`}
         >
-          <pre className="whitespace-pre-wrap font-sans text-xs text-body leading-relaxed">
+          <pre className="max-w-[760px] whitespace-pre-wrap font-sans text-[13px] text-body leading-6">
             {mainText || m.snippet || '(no body)'}
           </pre>
 
@@ -178,7 +245,16 @@ export const EmailMessageCard: React.FC<EmailMessageCardProps> = ({
                       const res = await api.get(
                         `/companies/emails/attachments/${att.id}/url`,
                       );
-                      if (res.data?.url) window.open(res.data.url, '_blank');
+                      const url = res.data?.url;
+                      if (!url) return;
+                      const fname = String(att.filename || 'attachment');
+                      if (/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(fname)) {
+                        setPreviewAtt({ filename: fname, url, kind: 'image' });
+                      } else if (/\.pdf$/i.test(fname)) {
+                        setPreviewAtt({ filename: fname, url, kind: 'pdf' });
+                      } else {
+                        window.open(url, '_blank');
+                      }
                     } catch (err: any) {
                       window.alert(
                         err?.response?.data?.message ||
@@ -201,6 +277,46 @@ export const EmailMessageCard: React.FC<EmailMessageCardProps> = ({
           ) : null}
         </div>
       ) : null}
+
+      <Modal
+        open={Boolean(previewAtt)}
+        onClose={() => setPreviewAtt(null)}
+        title={previewAtt?.filename || 'Attachment Preview'}
+        maxWidth="xl"
+        footer={
+          previewAtt ? (
+            <div className="flex items-center justify-end gap-2">
+              <Button variant="outlined" size="sm" onClick={() => setPreviewAtt(null)}>
+                Close
+              </Button>
+              <a
+                href={previewAtt.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-brand-solid text-white text-xs font-semibold hover:bg-brand-hover"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Open / Download
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          ) : undefined
+        }
+      >
+        {previewAtt?.kind === 'image' ? (
+          <img
+            src={previewAtt.url}
+            alt={previewAtt.filename}
+            className="max-h-[70vh] mx-auto rounded-lg border border-border-subtle object-contain"
+          />
+        ) : previewAtt?.kind === 'pdf' ? (
+          <iframe
+            src={previewAtt.url}
+            title={previewAtt.filename}
+            className="w-full h-[70vh] rounded-lg border border-border-subtle bg-surface-subtle"
+          />
+        ) : null}
+      </Modal>
     </div>
   );
 };

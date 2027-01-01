@@ -220,7 +220,13 @@ export class CampaignsService {
         await this.db.execute(
           `INSERT INTO crm_activities (company_id, contact_id, activity_type, subject, body, created_by)
            VALUES (?, ?, 'CAMPAIGN', ?, ?, ?)`,
-          [r.company_id, r.contact_id, `Campaign: ${subject}`, `Sent to ${r.email}`, user.id],
+          [
+            r.company_id,
+            r.contact_id,
+            `Campaign: ${subject}`,
+            `Logged manual BCC campaign (${r.email})`,
+            user.id,
+          ],
         );
       }
     }
