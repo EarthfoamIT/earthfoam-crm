@@ -7,6 +7,7 @@ import {
   CalendarDays,
   Check,
   CheckSquare,
+  Compass,
   Copy,
   Inbox,
   Kanban,
@@ -46,7 +47,7 @@ interface CopilotCallout {
 }
 
 interface CopilotRecord {
-  type: 'COMPANY' | 'OPPORTUNITY' | 'EMAIL' | 'TASK' | 'EVENT';
+  type: 'COMPANY' | 'OPPORTUNITY' | 'EMAIL' | 'TASK' | 'EVENT' | 'PAGE';
   id: number | null;
   company_id: number | null;
   title: string;
@@ -74,7 +75,7 @@ const ADMIN_STARTERS = [
   'Show open deals with >= 70% win probability',
   'Which current customers have been silent for 45+ days?',
   'Summarize pipeline health by region',
-  'Show all overdue follow-up tasks',
+  'How do I connect Gmail or generate a greeting card?',
 ];
 
 const REP_STARTERS = [
@@ -82,7 +83,7 @@ const REP_STARTERS = [
   'What are my overdue or upcoming tasks?',
   'Show my open deals closing soon',
   'Which of my accounts have been silent for 30+ days?',
-  'Show my current customers',
+  'How do I connect Gmail or generate a greeting card?',
 ];
 
 function recordIcon(type: CopilotRecord['type']) {
@@ -95,6 +96,8 @@ function recordIcon(type: CopilotRecord['type']) {
       return <CheckSquare className="w-3.5 h-3.5 text-brand-text shrink-0" />;
     case 'EVENT':
       return <CalendarDays className="w-3.5 h-3.5 text-brand-text shrink-0" />;
+    case 'PAGE':
+      return <Compass className="w-3.5 h-3.5 text-brand-text shrink-0" />;
     default:
       return <Building2 className="w-3.5 h-3.5 text-brand-text shrink-0" />;
   }
@@ -482,11 +485,13 @@ export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = (
                       </div>
                     )}
 
-                    {/* Matching Records */}
+                    {/* Matching Records / Go Directly To */}
                     {m.records && m.records.length > 0 && (
                       <div className="pt-2 border-t border-border-subtle space-y-1.5">
                         <div className="text-[10px] font-bold uppercase tracking-wider text-muted">
-                          Matching Records
+                          {m.records.every((r) => r.type === 'PAGE')
+                            ? 'Go Directly To'
+                            : 'Matching Records'}
                         </div>
                         {m.records.map((rec, idx) => (
                           <button
@@ -496,7 +501,11 @@ export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = (
                               onClose();
                               navigate(rec.route);
                             }}
-                            className="w-full text-left p-2 rounded-xl bg-white hover:bg-surface-muted border border-border-subtle transition-colors flex items-center justify-between gap-2"
+                            className={`w-full text-left p-2 rounded-xl border transition-colors flex items-center justify-between gap-2 ${
+                              rec.type === 'PAGE'
+                                ? 'bg-brand-bg/35 hover:bg-brand-bg/60 border-brand/25'
+                                : 'bg-white hover:bg-surface-muted border-border-subtle'
+                            }`}
                           >
                             <div className="flex items-start gap-2 min-w-0">
                               <div className="mt-0.5">{recordIcon(rec.type)}</div>
@@ -505,7 +514,12 @@ export const AskCrmCopilot: React.FC<{ open: boolean; onClose: () => void }> = (
                                   <span className="text-xs font-bold text-ink truncate">
                                     {rec.title}
                                   </span>
-                                  {rec.badge && <StatusChip label={rec.badge} tone="neutral" />}
+                                  {rec.badge && (
+                                    <StatusChip
+                                      label={rec.badge}
+                                      tone={rec.type === 'PAGE' ? 'brand' : 'neutral'}
+                                    />
+                                  )}
                                 </div>
                                 {rec.subtitle && (
                                   <div className="text-[11px] text-muted truncate">

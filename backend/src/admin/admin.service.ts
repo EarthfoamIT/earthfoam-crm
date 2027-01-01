@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/com
 import bcrypt from 'bcryptjs';
 import { DbService } from '../db/db.service';
 import { EventsService } from '../events/events.service';
+import { ALLOWED_HELP_ROUTES, CRM_HELP_GUIDE } from './crm-help-guide';
 import {
   CrmAuthUser,
   buildCompanyVisibilityWhere,
@@ -1729,6 +1730,14 @@ ${JSON.stringify(metrics)}`;
         return { tool, count: rows.length, rows };
       }
 
+      case 'app_help': {
+        return {
+          tool: 'app_help',
+          user_role: user.role,
+          guide: CRM_HELP_GUIDE,
+        };
+      }
+
       case 'upcoming_events': {
         const days = Math.min(Math.max(Number(filters?.days) || 60, 7), 365);
         const query: Record<string, string> = { days: String(days) };
@@ -1808,9 +1817,10 @@ Available tools and their optional filters:
 6. "email_search": { "keyword": string, "company_name": string, "limit": number }
 7. "pipeline_summary": {}
 8. "upcoming_events": { "days": number, "country": string, "category": "INTERNATIONAL"|"GREETING"|"TRADE_SHOW"|"OFFICE_CLOSED", "limit": number } (use category="INTERNATIONAL" when asked about global/international events; omit category for all upcoming country & global holidays/events)
+9. "app_help": {} (use when the user asks HOW to do something in Earthfoam CRM, WHERE a feature/button is located, or asks for a walkthrough of any CRM process such as linking Gmail/IMAP, generating a greeting image/text, copying BCC lists, summarizing emails, adding companies/deals, managing users/access, etc.)
 
 Honesty rule:
-- If the user asks about data that is NOT covered by these 8 CRM tools (for example: ERP production, inventory, shipments, invoices, HR, payroll, weather, or anything outside these CRM tools), return:
+- If the user asks about data that is NOT covered by these 9 CRM tools (for example: ERP production, inventory, shipments, invoices, HR, payroll, weather, or anything outside these CRM tools), return:
   { "unsupported": true, "unsupported_topic": "short description of what they asked", "queries": [] }
 - Never pick "pipeline_summary" for unrelated questions.
 
@@ -1840,6 +1850,7 @@ ${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}User question:
       'email_search',
       'pipeline_summary',
       'upcoming_events',
+      'app_help',
     ]);
 
     const plannedQueries = (Array.isArray(plan?.queries) ? plan.queries : [])
@@ -1920,7 +1931,11 @@ Rules:
 - Include 2-4 "kpis" whenever numeric totals/counts exist. "tone" must be one of: "brand", "success", "warning", "danger", "neutral".
 - Include "chart" whenever comparing regions, countries, close months, or stages (up to 6 items). "value" must be numeric for bar sizing; "display_value" is formatted cleanly (e.g. "$500K" or "334"). Set "chart": null when not comparing categories.
 - Include "callout" ("tone": "info" | "warning" | "success") only when there is a notable gap, risk, or win; otherwise null.
-- Include up to 8 most relevant "records" with exact numeric "id" and "company_id" from the retrieved data ("type": "COMPANY" | "OPPORTUNITY" | "EMAIL" | "TASK" | "EVENT").
+- Include up to 8 most relevant "records" with exact numeric "id" and "company_id" from the retrieved data ("type": "COMPANY" | "OPPORTUNITY" | "EMAIL" | "TASK" | "EVENT" | "PAGE").
+- If "app_help" tool was used:
+  - Set "kpis": [] and "chart": null.
+  - Put clear, numbered step-by-step walkthrough instructions in "bullets" (e.g. "1. Open Settings from the left sidebar...").
+  - Include 1-2 "PAGE" records with "type": "PAGE", "title": "Go to <Screen Name>", "subtitle": "Short hint of what to click there", "badge": "Go here", and "route": exact route from the guide (e.g. "/settings", "/campaigns", "/emails", "/events", "/prospecting", "/companies", "/people", "/opportunities", "/tasks", "/").
 - If a valid CRM tool returned 0 rows, state plainly that no matching items were found in that date range/filter without inventing numbers or claiming the CRM lacks the feature.
 
 ${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}User question: ${question}
@@ -1991,7 +2006,7 @@ ${JSON.stringify(toolResults)}`;
 
     const rawRecords = Array.isArray(synthesized?.records) ? synthesized.records.slice(0, 8) : [];
     const records = rawRecords.map((r: any) => {
-      const type = ['COMPANY', 'OPPORTUNITY', 'EMAIL', 'TASK', 'EVENT'].includes(
+      const type = ['COMPANY', 'OPPORTUNITY', 'EMAIL', 'TASK', 'EVENT', 'PAGE'].includes(
         String(r?.type || '').toUpperCase(),
       )
         ? String(r.type).toUpperCase()
@@ -2000,7 +2015,10 @@ ${JSON.stringify(toolResults)}`;
       const companyId = r?.company_id ? Number(r.company_id) : type === 'COMPANY' ? id : null;
 
       let route = '/companies';
-      if (type === 'EMAIL') {
+      if (type === 'PAGE') {
+        const candidate = String(r?.route || '').trim();
+        route = ALLOWED_HELP_ROUTES.has(candidate) ? candidate : '/';
+      } else if (type === 'EMAIL') {
         route = companyId ? `/emails?companyId=${companyId}` : '/emails';
       } else if (type === 'TASK') {
         route = '/tasks';
