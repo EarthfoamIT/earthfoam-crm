@@ -514,9 +514,24 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
     }
   };
 
-  const dataUrlToBlob = async (dataUrl: string): Promise<Blob> => {
-    const resp = await fetch(dataUrl);
-    return resp.blob();
+  const dataUrlToBlob = (dataUrl: string): Blob => {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) {
+      throw new Error('Invalid data URL');
+    }
+    const header = dataUrl.slice(0, commaIdx);
+    const data = dataUrl.slice(commaIdx + 1);
+    const mimeMatch = header.match(/^data:([^;,]+)/i);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+    if (/;base64/i.test(header)) {
+      const binary = atob(data);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return new Blob([bytes], { type: mime });
+    }
+    return new Blob([decodeURIComponent(data)], { type: mime });
   };
 
   const handleDownloadPng = (framedDataUrl: string, nameHint?: string) => {
@@ -530,7 +545,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
 
   const handleCopyImage = async (id: string, framedDataUrl: string) => {
     try {
-      const blob = await dataUrlToBlob(framedDataUrl);
+      const blob = dataUrlToBlob(framedDataUrl);
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
       setCopiedId(id);
       setTimeout(() => setCopiedId(null), 2000);
@@ -541,7 +556,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
 
   const handleAttachToEmail = async (id: string, framedDataUrl: string, nameHint?: string) => {
     if (!onAttachFile) return;
-    const blob = await dataUrlToBlob(framedDataUrl);
+    const blob = dataUrlToBlob(framedDataUrl);
     const safeName = (nameHint || occasion || eventTitle || 'Greeting').replace(/[^a-z0-9]+/gi, '_');
     const file = new File([blob], `Earthfoam_${safeName}.png`, { type: 'image/png' });
     onAttachFile(file);

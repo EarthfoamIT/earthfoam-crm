@@ -33,11 +33,21 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   mergeTags,
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
+  const lastEmittedRef = useRef<string | null>(null);
+
+  const emitChange = () => {
+    if (!editorRef.current) return;
+    const clean = sanitizeHtml(editorRef.current.innerHTML);
+    lastEmittedRef.current = clean;
+    onChange(clean);
+  };
 
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
     const safe = sanitizeHtml(value || '');
+    if (lastEmittedRef.current === safe) return;
+    lastEmittedRef.current = safe;
     if (el.innerHTML !== safe) {
       el.innerHTML = safe;
     }
@@ -46,9 +56,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const exec = (cmd: string, arg?: string) => {
     editorRef.current?.focus();
     document.execCommand(cmd, false, arg);
-    if (editorRef.current) {
-      onChange(sanitizeHtml(editorRef.current.innerHTML));
-    }
+    emitChange();
   };
 
   const insertLink = () => {
@@ -62,9 +70,20 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const insertToken = (token: string) => {
     editorRef.current?.focus();
     document.execCommand('insertText', false, token);
-    if (editorRef.current) {
-      onChange(editorRef.current.innerHTML);
+    emitChange();
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const html = e.clipboardData.getData('text/html');
+    if (html) {
+      const clean = sanitizeHtml(html);
+      document.execCommand('insertHTML', false, clean);
+    } else {
+      const text = e.clipboardData.getData('text/plain');
+      document.execCommand('insertText', false, text);
     }
+    emitChange();
   };
 
   return (
@@ -161,9 +180,8 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         ref={editorRef}
         contentEditable
         suppressContentEditableWarning
-        onInput={() => {
-          if (editorRef.current) onChange(editorRef.current.innerHTML);
-        }}
+        onInput={emitChange}
+        onPaste={handlePaste}
         data-placeholder={placeholder}
         style={{ minHeight }}
         className="p-3 text-xs text-body leading-relaxed focus:outline-none [&_a]:text-brand-text [&_a]:underline [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"

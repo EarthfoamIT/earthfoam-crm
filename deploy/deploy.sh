@@ -19,5 +19,6 @@ ssh -o StrictHostKeyChecking=no -i "${KEY}" "${USER}@${HOST}" '
   cd /var/www/earthfoam-crm/backend && npm ci --no-audit --no-fund && npm run build
   cd /var/www/earthfoam-crm/frontend && npm ci --no-audit --no-fund && npm run build
   cd /var/www/earthfoam-crm/backend && pm2 reload earthfoam-crm-api || pm2 start /var/www/earthfoam-crm/deploy/ecosystem.config.cjs
+  sudo nginx -t && sudo systemctl reload nginx
 '
 echo "Live deploy complete: https://sales.earthfoam.lk"
