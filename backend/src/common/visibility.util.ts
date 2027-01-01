@@ -101,6 +101,14 @@ export function isInternalStaffEmail(
   return INTERNAL_STAFF_DOMAINS.has(domain);
 }
 
+export function isAdminRole(role?: string | null): boolean {
+  return role === 'SUPER_ADMIN' || role === 'DIVISION_ADMIN';
+}
+
+export function emailPrivacySql(user: CrmAuthUser, alias = 'e'): string {
+  return isAdminRole(user?.role) ? '1=1' : `${alias}.is_private = 0`;
+}
+
 export function normalizeCompanyName(name: string): string {
   return String(name || '')
     .toLowerCase()

@@ -4,6 +4,8 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   MoreHorizontal,
   Paperclip,
   Pin,
@@ -18,6 +20,8 @@ interface EmailMessageCardProps {
   expanded: boolean;
   onToggleExpand: () => void;
   onTogglePin: () => void | Promise<void>;
+  canTogglePrivacy?: boolean;
+  onTogglePrivacy?: () => void | Promise<void>;
   compact?: boolean;
 }
 
@@ -26,6 +30,8 @@ export const EmailMessageCard: React.FC<EmailMessageCardProps> = ({
   expanded,
   onToggleExpand,
   onTogglePin,
+  canTogglePrivacy = false,
+  onTogglePrivacy,
   compact = false,
 }) => {
   const [showQuoted, setShowQuoted] = useState(false);
@@ -61,11 +67,13 @@ export const EmailMessageCard: React.FC<EmailMessageCardProps> = ({
   return (
     <div
       className={`rounded-xl border transition-colors ${
-        m.is_pinned
-          ? 'border-[#F59E0B] bg-[#FFFBEB]/45'
-          : isInbound
-            ? 'border-border-subtle bg-white'
-            : 'border-border-subtle bg-[#FCFAF8]'
+        m.is_private
+          ? 'border-dashed border-[#D97706]/70 bg-[#FEF3C7]/25'
+          : m.is_pinned
+            ? 'border-[#F59E0B] bg-[#FFFBEB]/45'
+            : isInbound
+              ? 'border-border-subtle bg-white'
+              : 'border-border-subtle bg-[#FCFAF8]'
       }`}
     >
       {/* Message Header (click to expand/collapse) */}
@@ -101,6 +109,9 @@ export const EmailMessageCard: React.FC<EmailMessageCardProps> = ({
                 label={isInbound ? 'Customer' : 'Earthfoam'}
                 tone={isInbound ? 'info' : 'brand'}
               />
+              {m.is_private ? (
+                <StatusChip label="Hidden from reps" tone="warning" />
+              ) : null}
               {m.rep_name && isInbound ? (
                 <span className="text-[10px] font-semibold text-muted">
                   via {m.rep_name}
@@ -182,6 +193,25 @@ export const EmailMessageCard: React.FC<EmailMessageCardProps> = ({
           <span className="text-[10px] text-muted whitespace-nowrap">
             {formatDateTime(m.sent_at)}
           </span>
+          {canTogglePrivacy && onTogglePrivacy ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void onTogglePrivacy();
+              }}
+              className={`p-1 rounded-full hover:bg-surface-muted ${
+                m.is_private ? 'text-[#B45309]' : 'text-muted hover:text-ink'
+              }`}
+              title={m.is_private ? 'Unhide email for team' : 'Hide email from reps'}
+            >
+              {m.is_private ? (
+                <EyeOff className="w-3.5 h-3.5" />
+              ) : (
+                <Eye className="w-3.5 h-3.5" />
+              )}
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={(e) => {

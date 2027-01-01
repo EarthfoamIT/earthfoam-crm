@@ -10,6 +10,8 @@ import {
   ChevronRight,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   GitMerge,
   Mail,
   Package,
@@ -46,6 +48,7 @@ type DrawerTab = 'overview' | 'emails' | 'opportunities' | 'erp' | 'activity';
 
 export const CompaniesPage: React.FC = () => {
   const { division, user } = useAuth();
+  const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'DIVISION_ADMIN';
   const canEditCompanies = canAccess(user, 'companies', 'EDIT');
   const canFullCompanies = canAccess(user, 'companies', 'FULL');
   const canViewCampaigns = canAccess(user, 'campaigns', 'VIEW');
@@ -1247,18 +1250,22 @@ export const CompaniesPage: React.FC = () => {
                     </div>
                     {threads.map((thr) => {
                       const isOpen = expandedThreads[thr.key] ?? true;
+                      const rawThreadKey = String(thr.messages[0]?.thread_key || '');
+                      const hasPrivate = thr.messages.some((m: any) => Boolean(m.is_private));
+                      const allPrivate = thr.messages.every((m: any) => Boolean(m.is_private));
                       return (
                         <div
                           key={thr.key}
                           className="border border-border-subtle rounded-xl overflow-hidden bg-white"
                         >
-                          <button
-                            onClick={() =>
-                              setExpandedThreads((p) => ({ ...p, [thr.key]: !isOpen }))
-                            }
-                            className="w-full px-3 py-2 bg-surface-muted flex items-center justify-between gap-2 text-left"
-                          >
-                            <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="w-full px-3 py-2 bg-surface-muted flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedThreads((p) => ({ ...p, [thr.key]: !isOpen }))
+                              }
+                              className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                            >
                               {isOpen ? (
                                 <ChevronDown className="w-4 h-4 text-muted shrink-0" />
                               ) : (
@@ -1267,15 +1274,51 @@ export const CompaniesPage: React.FC = () => {
                               <span className="text-xs font-extrabold text-ink truncate">
                                 {thr.subject}
                               </span>
-                            </div>
+                            </button>
                             <div className="flex items-center gap-1.5 shrink-0">
+                              {hasPrivate ? (
+                                <StatusChip label="Hidden" tone="warning" />
+                              ) : null}
+                              {isAdmin && rawThreadKey && selectedId ? (
+                                <button
+                                  type="button"
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    await api.patch('/companies/emails/thread-privacy', {
+                                      company_id: selectedId,
+                                      thread_key: rawThreadKey,
+                                      is_private: !allPrivate,
+                                    });
+                                    qc.invalidateQueries({
+                                      queryKey: ['company-detail', selectedId],
+                                    });
+                                    qc.invalidateQueries({
+                                      queryKey: ['company-emails', selectedId],
+                                    });
+                                    qc.invalidateQueries({ queryKey: ['customer-emails'] });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-border bg-white text-[10px] font-bold text-body hover:text-ink"
+                                  title={
+                                    allPrivate
+                                      ? 'Unhide entire thread for team'
+                                      : 'Hide entire thread from reps'
+                                  }
+                                >
+                                  {allPrivate ? (
+                                    <Eye className="w-3 h-3" />
+                                  ) : (
+                                    <EyeOff className="w-3 h-3" />
+                                  )}
+                                  {allPrivate ? 'Unhide' : 'Hide'}
+                                </button>
+                              ) : null}
                               {thr.reps.map((r) => (
                                 <StatusChip key={r} label={r} tone="brand" />
                               ))}
                               {thr.hasAtt ? <Paperclip className="w-3.5 h-3.5 text-muted" /> : null}
                               <StatusChip label={`${thr.messages.length}`} tone="neutral" />
                             </div>
-                          </button>
+                          </div>
 
                           {isOpen ? (
                             <div className="p-2.5 space-y-2 bg-surface-subtle/40">
@@ -1299,6 +1342,19 @@ export const CompaniesPage: React.FC = () => {
                                       qc.invalidateQueries({
                                         queryKey: ['company-emails', selectedId],
                                       });
+                                    }}
+                                    canTogglePrivacy={isAdmin}
+                                    onTogglePrivacy={async () => {
+                                      await api.patch(`/companies/emails/${m.id}/privacy`, {
+                                        is_private: !m.is_private,
+                                      });
+                                      qc.invalidateQueries({
+                                        queryKey: ['company-detail', selectedId],
+                                      });
+                                      qc.invalidateQueries({
+                                        queryKey: ['company-emails', selectedId],
+                                      });
+                                      qc.invalidateQueries({ queryKey: ['customer-emails'] });
                                     }}
                                   />
                                 );

@@ -1,6 +1,11 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { DbService } from '../db/db.service';
-import { CrmAuthUser, buildCompanyVisibilityWhere, splitCsv } from '../common/visibility.util';
+import {
+  CrmAuthUser,
+  buildCompanyVisibilityWhere,
+  emailPrivacySql,
+  splitCsv,
+} from '../common/visibility.util';
 
 function levenshteinDist(a: string, b: string): number {
   const m = a.length;
@@ -91,14 +96,14 @@ export class ContactsService {
         COALESCE(c.region, ct.region) AS effective_region,
         u.full_name AS owner_name,
         NULLIF(GREATEST(
-          COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.contact_id = ct.id), '1970-01-01 00:00:00'),
+          COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.contact_id = ct.id AND ${emailPrivacySql(user, 'e')}), '1970-01-01 00:00:00'),
           COALESCE((SELECT MAX(a.created_at) FROM crm_activities a WHERE a.contact_id = ct.id), '1970-01-01 00:00:00')
         ), '1970-01-01 00:00:00') AS last_interacted_at,
-        ((SELECT COUNT(*) FROM crm_emails e WHERE e.contact_id = ct.id) +
+        ((SELECT COUNT(*) FROM crm_emails e WHERE e.contact_id = ct.id AND ${emailPrivacySql(user, 'e')}) +
          (SELECT COUNT(*) FROM crm_activities a WHERE a.contact_id = ct.id)) AS interaction_count,
-        ((SELECT COUNT(DISTINCT DATE(e.sent_at)) FROM crm_emails e WHERE e.contact_id = ct.id) +
+        ((SELECT COUNT(DISTINCT DATE(e.sent_at)) FROM crm_emails e WHERE e.contact_id = ct.id AND ${emailPrivacySql(user, 'e')}) +
          (SELECT COUNT(DISTINCT DATE(a.created_at)) FROM crm_activities a WHERE a.contact_id = ct.id
-          AND NOT EXISTS (SELECT 1 FROM crm_emails e2 WHERE e2.contact_id = ct.id AND DATE(e2.sent_at) = DATE(a.created_at)))) AS interactive_days
+          AND NOT EXISTS (SELECT 1 FROM crm_emails e2 WHERE e2.contact_id = ct.id AND ${emailPrivacySql(user, 'e2')} AND DATE(e2.sent_at) = DATE(a.created_at)))) AS interactive_days
        FROM crm_contacts ct
        LEFT JOIN crm_companies c ON c.id = ct.company_id AND c.deleted_at IS NULL
        LEFT JOIN crm_users sp ON sp.id = c.sales_person_id

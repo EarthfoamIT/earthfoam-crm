@@ -7,6 +7,8 @@ import { ErpBridgeService } from '../erp-bridge/erp-bridge.service';
 import {
   CrmAuthUser,
   buildCompanyVisibilityWhere,
+  emailPrivacySql,
+  isAdminRole,
   isInternalStaffEmail,
   normalizeCompanyName,
   sanitizeEmailDomains,
@@ -297,14 +299,14 @@ export class CompaniesService {
         (SELECT COUNT(*) FROM crm_opportunities op WHERE op.company_id = c.id AND op.deleted_at IS NULL AND op.status = 'OPEN') AS open_opp_count,
         (SELECT COALESCE(SUM(op.amount_usd), 0) FROM crm_opportunities op WHERE op.company_id = c.id AND op.deleted_at IS NULL AND op.status = 'OPEN') AS open_opp_usd,
         NULLIF(GREATEST(
-          COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id), '1970-01-01 00:00:00'),
+          COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id AND ${emailPrivacySql(user, 'e')}), '1970-01-01 00:00:00'),
           COALESCE((SELECT MAX(a.created_at) FROM crm_activities a WHERE a.company_id = c.id), '1970-01-01 00:00:00')
         ), '1970-01-01 00:00:00') AS last_interacted_at,
-        ((SELECT COUNT(*) FROM crm_emails e WHERE e.company_id = c.id) +
+        ((SELECT COUNT(*) FROM crm_emails e WHERE e.company_id = c.id AND ${emailPrivacySql(user, 'e')}) +
          (SELECT COUNT(*) FROM crm_activities a WHERE a.company_id = c.id)) AS interaction_count,
-        ((SELECT COUNT(DISTINCT DATE(e.sent_at)) FROM crm_emails e WHERE e.company_id = c.id) +
+        ((SELECT COUNT(DISTINCT DATE(e.sent_at)) FROM crm_emails e WHERE e.company_id = c.id AND ${emailPrivacySql(user, 'e')}) +
          (SELECT COUNT(DISTINCT DATE(a.created_at)) FROM crm_activities a WHERE a.company_id = c.id
-          AND NOT EXISTS (SELECT 1 FROM crm_emails e2 WHERE e2.company_id = c.id AND DATE(e2.sent_at) = DATE(a.created_at)))) AS interactive_days
+          AND NOT EXISTS (SELECT 1 FROM crm_emails e2 WHERE e2.company_id = c.id AND ${emailPrivacySql(user, 'e2')} AND DATE(e2.sent_at) = DATE(a.created_at)))) AS interactive_days
       FROM crm_companies c
       LEFT JOIN crm_users sp ON sp.id = c.sales_person_id
       LEFT JOIN crm_users ah ON ah.id = c.account_holder_id
@@ -372,16 +374,16 @@ export class CompaniesService {
           [id],
         ),
         this.db.query<any[]>(
-          `SELECT COUNT(*) AS cnt FROM crm_emails WHERE company_id = ?`,
+          `SELECT COUNT(*) AS cnt FROM crm_emails e WHERE e.company_id = ? AND ${emailPrivacySql(user, 'e')}`,
           [id],
         ),
         this.db.query<any[]>(
-          `SELECT e.id, e.subject, e.snippet, e.sent_at, e.is_pinned,
+          `SELECT e.id, e.subject, e.snippet, e.sent_at, e.is_pinned, e.is_private,
                   COALESCE(u.full_name, 'Synced Mail') AS rep_name
            FROM crm_emails e
            LEFT JOIN crm_mail_accounts ma ON ma.id = e.mail_account_id
            LEFT JOIN crm_users u ON u.id = ma.user_id
-           WHERE e.company_id = ? AND e.is_pinned = 1
+           WHERE e.company_id = ? AND e.is_pinned = 1 AND ${emailPrivacySql(user, 'e')}
            ORDER BY e.sent_at DESC
            LIMIT 50`,
           [id],
@@ -393,7 +395,7 @@ export class CompaniesService {
            FROM crm_emails e
            LEFT JOIN crm_mail_accounts ma ON ma.id = e.mail_account_id
            LEFT JOIN crm_users u ON u.id = ma.user_id
-           WHERE e.company_id = ?
+           WHERE e.company_id = ? AND ${emailPrivacySql(user, 'e')}
            GROUP BY u.id, COALESCE(u.full_name, 'Synced Mail')
            ORDER BY cnt DESC`,
           [id],
@@ -451,6 +453,8 @@ export class CompaniesService {
       );
       params.push(q, q, q, q, q);
     }
+
+    clauses.push(emailPrivacySql(user, 'e'));
 
     const isPaginated = query.paginated === 'true';
     const limit = Math.max(
@@ -1231,14 +1235,16 @@ export class CompaniesService {
 
   async getAttachmentPresignedUrl(user: CrmAuthUser, attId: number) {
     const rows = await this.db.query<any[]>(
-      `SELECT a.*, e.company_id
+      `SELECT a.*, e.company_id, e.is_private
        FROM crm_email_attachments a
        INNER JOIN crm_emails e ON e.id = a.email_id
        WHERE a.id = ? LIMIT 1`,
       [attId],
     );
     const att = rows?.[0];
-    if (!att) throw new NotFoundException('Attachment not found.');
+    if (!att || (att.is_private && !isAdminRole(user?.role))) {
+      throw new NotFoundException('Attachment not found.');
+    }
     if (att.company_id) {
       await this.getOne(user, Number(att.company_id));
     }
@@ -1315,7 +1321,24 @@ export class CompaniesService {
 
   async togglePinEmail(user: CrmAuthUser, emailId: number) {
     const rows = await this.db.query<any[]>(
-      `SELECT id, company_id, is_pinned FROM crm_emails WHERE id = ? LIMIT 1`,
+      `SELECT id, company_id, is_pinned, is_private FROM crm_emails WHERE id = ? LIMIT 1`,
+      [emailId],
+    );
+    const email = rows?.[0];
+    if (!email || (email.is_private && !isAdminRole(user?.role))) {
+      throw new NotFoundException('Email not found.');
+    }
+    if (email.company_id) {
+      await this.getOne(user, Number(email.company_id));
+    }
+    const nextPinned = email.is_pinned ? 0 : 1;
+    await this.db.execute(`UPDATE crm_emails SET is_pinned = ? WHERE id = ?`, [nextPinned, emailId]);
+    return { id: emailId, is_pinned: nextPinned };
+  }
+
+  async setEmailPrivacy(user: CrmAuthUser, emailId: number, isPrivate: boolean) {
+    const rows = await this.db.query<any[]>(
+      `SELECT id, company_id FROM crm_emails WHERE id = ? LIMIT 1`,
       [emailId],
     );
     const email = rows?.[0];
@@ -1323,9 +1346,33 @@ export class CompaniesService {
     if (email.company_id) {
       await this.getOne(user, Number(email.company_id));
     }
-    const nextPinned = email.is_pinned ? 0 : 1;
-    await this.db.execute(`UPDATE crm_emails SET is_pinned = ? WHERE id = ?`, [nextPinned, emailId]);
-    return { id: emailId, is_pinned: nextPinned };
+    const nextVal = isPrivate ? 1 : 0;
+    await this.db.execute(`UPDATE crm_emails SET is_private = ? WHERE id = ?`, [nextVal, emailId]);
+    return { id: emailId, is_private: nextVal };
+  }
+
+  async setThreadPrivacy(
+    user: CrmAuthUser,
+    companyId: number,
+    threadKey: string,
+    isPrivate: boolean,
+  ) {
+    const cleanKey = String(threadKey || '').trim();
+    if (!Number.isFinite(companyId) || companyId <= 0 || !cleanKey) {
+      throw new BadRequestException('company_id and thread_key are required.');
+    }
+    await this.getOne(user, companyId);
+    const nextVal = isPrivate ? 1 : 0;
+    const res: any = await this.db.execute(
+      `UPDATE crm_emails SET is_private = ? WHERE company_id = ? AND thread_key = ?`,
+      [nextVal, companyId, cleanKey],
+    );
+    return {
+      company_id: companyId,
+      thread_key: cleanKey,
+      is_private: nextVal,
+      updated: Number(res?.affectedRows || 0),
+    };
   }
 
   async getErpSamples(user: CrmAuthUser, id: number) {
@@ -1765,10 +1812,11 @@ export class CompaniesService {
 
     const count = Math.max(1, Math.min(50, Math.floor(Number(rawCount) || 5)));
 
+    const privacySql = emailPrivacySql(user, 'e');
     const whereClause =
       selectedIds.length > 0
-        ? `e.company_id = ? AND e.id IN (${selectedIds.map(() => '?').join(',')})`
-        : `e.company_id = ?`;
+        ? `e.company_id = ? AND ${privacySql} AND e.id IN (${selectedIds.map(() => '?').join(',')})`
+        : `e.company_id = ? AND ${privacySql}`;
     const queryParams = selectedIds.length > 0 ? [companyId, ...selectedIds] : [companyId];
     const limitClause = selectedIds.length > 0 ? '' : `LIMIT ${count}`;
 

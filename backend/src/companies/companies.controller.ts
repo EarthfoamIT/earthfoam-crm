@@ -226,6 +226,30 @@ export class CompaniesController {
     return this.companies.promote(user, Number(id), body?.target_type);
   }
 
+  @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
+  @Patch('emails/thread-privacy')
+  setThreadPrivacy(
+    @CurrentUser() user: CrmAuthUser,
+    @Body() body: { company_id: number; thread_key: string; is_private: boolean },
+  ) {
+    return this.companies.setThreadPrivacy(
+      user,
+      Number(body?.company_id),
+      String(body?.thread_key || ''),
+      Boolean(body?.is_private),
+    );
+  }
+
+  @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
+  @Patch('emails/:emailId/privacy')
+  setEmailPrivacy(
+    @CurrentUser() user: CrmAuthUser,
+    @Param('emailId') emailId: string,
+    @Body() body: { is_private: boolean },
+  ) {
+    return this.companies.setEmailPrivacy(user, Number(emailId), Boolean(body?.is_private));
+  }
+
   @RequirePermission('companies', 'EDIT')
   @Patch('emails/:emailId/pin')
   togglePinEmail(@CurrentUser() user: CrmAuthUser, @Param('emailId') emailId: string) {

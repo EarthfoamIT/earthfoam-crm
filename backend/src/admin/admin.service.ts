@@ -7,6 +7,7 @@ import {
   CrmAuthUser,
   buildCompanyVisibilityWhere,
   buildOpportunityVisibilityWhere,
+  emailPrivacySql,
   parseUserPermissions,
   splitCsv,
 } from '../common/visibility.util';
@@ -604,7 +605,7 @@ export class AdminService {
         `SELECT e.id, e.company_id, e.subject, e.from_email, e.sent_at, c.name AS company_name
          FROM crm_emails e
          INNER JOIN crm_companies c ON c.id = e.company_id
-         WHERE ${compVis.sql}
+         WHERE ${compVis.sql} AND ${emailPrivacySql(user, 'e')}
            AND (e.subject LIKE ? OR e.snippet LIKE ? OR e.from_email LIKE ? OR c.name LIKE ?)
          ORDER BY e.sent_at DESC LIMIT 5`,
         [...compVis.params, like, like, like, like],
@@ -1116,10 +1117,10 @@ export class AdminService {
          FROM (
            SELECT e1.company_id, MAX(e1.sent_at) AS max_sent_at
            FROM crm_emails e1
-           WHERE e1.sent_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+           WHERE e1.sent_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) AND ${emailPrivacySql(user, 'e1')}
            GROUP BY e1.company_id
          ) latest
-         INNER JOIN crm_emails e ON e.company_id = latest.company_id AND e.sent_at = latest.max_sent_at
+         INNER JOIN crm_emails e ON e.company_id = latest.company_id AND e.sent_at = latest.max_sent_at AND ${emailPrivacySql(user, 'e')}
          INNER JOIN crm_companies c ON c.id = e.company_id
          LEFT JOIN crm_users sp ON sp.id = c.sales_person_id
          WHERE ${repCompSql}
@@ -1137,7 +1138,7 @@ export class AdminService {
           c.customer_type,
           DATEDIFF(NOW(), COALESCE(
             NULLIF(GREATEST(
-              COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id), '1970-01-01 00:00:00'),
+              COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id AND ${emailPrivacySql(user, 'e')}), '1970-01-01 00:00:00'),
               COALESCE((SELECT MAX(a.created_at) FROM crm_activities a WHERE a.company_id = c.id), '1970-01-01 00:00:00')
             ), '1970-01-01 00:00:00'),
             c.created_at
@@ -1506,7 +1507,7 @@ ${JSON.stringify(metrics)}`;
             (SELECT COUNT(*) FROM crm_opportunities op WHERE op.company_id = c.id AND op.deleted_at IS NULL AND op.status = 'OPEN') AS open_opp_count,
             (SELECT COALESCE(SUM(op.amount_usd), 0) FROM crm_opportunities op WHERE op.company_id = c.id AND op.deleted_at IS NULL AND op.status = 'OPEN') AS open_opp_usd,
             NULLIF(GREATEST(
-              COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id), '1970-01-01 00:00:00'),
+              COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id AND ${emailPrivacySql(user, 'e')}), '1970-01-01 00:00:00'),
               COALESCE((SELECT MAX(a.created_at) FROM crm_activities a WHERE a.company_id = c.id), '1970-01-01 00:00:00')
             ), '1970-01-01 00:00:00') AS last_interacted_at
            FROM crm_companies c
@@ -1616,10 +1617,10 @@ ${JSON.stringify(metrics)}`;
            FROM (
              SELECT e1.company_id, MAX(e1.sent_at) AS max_sent_at
              FROM crm_emails e1
-             WHERE e1.sent_at >= DATE_SUB(NOW(), INTERVAL 45 DAY)
+             WHERE e1.sent_at >= DATE_SUB(NOW(), INTERVAL 45 DAY) AND ${emailPrivacySql(user, 'e1')}
              GROUP BY e1.company_id
            ) latest
-           INNER JOIN crm_emails e ON e.company_id = latest.company_id AND e.sent_at = latest.max_sent_at
+           INNER JOIN crm_emails e ON e.company_id = latest.company_id AND e.sent_at = latest.max_sent_at AND ${emailPrivacySql(user, 'e')}
            INNER JOIN crm_companies c ON c.id = e.company_id
            LEFT JOIN crm_users sp ON sp.id = c.sales_person_id
            WHERE ${clauses.join(' AND ')}
@@ -1663,7 +1664,7 @@ ${JSON.stringify(metrics)}`;
             c.customer_type,
             DATEDIFF(NOW(), COALESCE(
               NULLIF(GREATEST(
-                COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id), '1970-01-01 00:00:00'),
+                COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id AND ${emailPrivacySql(user, 'e')}), '1970-01-01 00:00:00'),
                 COALESCE((SELECT MAX(a.created_at) FROM crm_activities a WHERE a.company_id = c.id), '1970-01-01 00:00:00')
               ), '1970-01-01 00:00:00'),
               c.created_at
@@ -1774,7 +1775,7 @@ ${JSON.stringify(metrics)}`;
             DATE_FORMAT(e.sent_at, '%Y-%m-%d %H:%i') AS sent_at
            FROM crm_emails e
            INNER JOIN crm_companies c ON c.id = e.company_id
-           WHERE ${clauses.join(' AND ')}
+           WHERE ${clauses.join(' AND ')} AND ${emailPrivacySql(user, 'e')}
            ORDER BY e.sent_at DESC
            LIMIT ${limit}`,
           params,

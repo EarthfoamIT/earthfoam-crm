@@ -4,6 +4,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowUpRight,
+  Eye,
+  EyeOff,
   Inbox,
   Mail,
   Paperclip,
@@ -26,6 +28,7 @@ import {
 
 interface EmailThread {
   key: string;
+  rawThreadKey: string;
   companyId: number;
   companyName: string;
   companyCountry: string;
@@ -37,6 +40,8 @@ interface EmailThread {
   topics: ThreadTopicTag[];
   needsReply: boolean;
   hasPinned: boolean;
+  hasPrivate: boolean;
+  allPrivate: boolean;
   hasAttachments: boolean;
 }
 
@@ -51,7 +56,8 @@ const TOPIC_OPTIONS = [
 ] as const;
 
 export const EmailsPage: React.FC = () => {
-  const { division } = useAuth();
+  const { division, user } = useAuth();
+  const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'DIVISION_ADMIN';
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -180,6 +186,7 @@ export const EmailsPage: React.FC = () => {
 
       list.push({
         key,
+        rawThreadKey: String(latest.thread_key || ''),
         companyId: Number(latest.company_id),
         companyName: latest.company_name || 'Unknown Company',
         companyCountry: latest.company_country || '',
@@ -191,6 +198,8 @@ export const EmailsPage: React.FC = () => {
         topics,
         needsReply: latest.direction === 'INBOUND',
         hasPinned: sorted.some((m) => Boolean(m.is_pinned)),
+        hasPrivate: sorted.some((m) => Boolean(m.is_private)),
+        allPrivate: sorted.every((m) => Boolean(m.is_private)),
         hasAttachments: sorted.some((m) => Boolean(m.has_attachments)),
       });
     });
@@ -577,6 +586,11 @@ export const EmailsPage: React.FC = () => {
                           {thr.subject}
                         </span>
                         <div className="flex items-center gap-1 shrink-0">
+                          {thr.hasPrivate ? (
+                            <span title="Contains hidden email(s)">
+                              <EyeOff className="w-3 h-3 text-[#B45309]" />
+                            </span>
+                          ) : null}
                           {thr.hasPinned ? <Pin className="w-3 h-3 text-[#D97706]" /> : null}
                           {thr.hasAttachments ? <Paperclip className="w-3 h-3 text-muted" /> : null}
                           <span className="px-1.5 py-0.5 rounded-full bg-surface-muted text-[10px] font-bold text-body">
@@ -682,7 +696,34 @@ export const EmailsPage: React.FC = () => {
                     {activeThread.messages.length} message(s)
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  {isAdmin && activeThread.companyId && activeThread.rawThreadKey ? (
+                    <Button
+                      variant="outlined"
+                      size="sm"
+                      onClick={async () => {
+                        await api.patch('/companies/emails/thread-privacy', {
+                          company_id: activeThread.companyId,
+                          thread_key: activeThread.rawThreadKey,
+                          is_private: !activeThread.allPrivate,
+                        });
+                        qc.invalidateQueries({ queryKey: ['customer-emails'] });
+                        qc.invalidateQueries({
+                          queryKey: ['company-detail', activeThread.companyId],
+                        });
+                        qc.invalidateQueries({
+                          queryKey: ['company-emails', activeThread.companyId],
+                        });
+                      }}
+                    >
+                      {activeThread.allPrivate ? (
+                        <Eye className="w-3.5 h-3.5" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      )}
+                      {activeThread.allPrivate ? 'Unhide Thread' : 'Hide Thread'}
+                    </Button>
+                  ) : null}
                   {activeThread.messages.length > 1 ? (
                     <Button
                       variant="outlined"
@@ -743,6 +784,19 @@ export const EmailsPage: React.FC = () => {
                         qc.invalidateQueries({ queryKey: ['customer-emails'] });
                         qc.invalidateQueries({
                           queryKey: ['company-detail', activeThread.companyId],
+                        });
+                      }}
+                      canTogglePrivacy={isAdmin}
+                      onTogglePrivacy={async () => {
+                        await api.patch(`/companies/emails/${m.id}/privacy`, {
+                          is_private: !m.is_private,
+                        });
+                        qc.invalidateQueries({ queryKey: ['customer-emails'] });
+                        qc.invalidateQueries({
+                          queryKey: ['company-detail', activeThread.companyId],
+                        });
+                        qc.invalidateQueries({
+                          queryKey: ['company-emails', activeThread.companyId],
                         });
                       }}
                     />
