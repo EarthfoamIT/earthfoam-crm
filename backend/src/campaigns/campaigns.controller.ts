@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { Response } from 'express';
 import { CurrentUser, JwtAuthGuard, RequirePermission } from '../auth/auth.guard';
 import { CrmAuthUser } from '../common/visibility.util';
@@ -11,8 +11,8 @@ export class CampaignsController {
 
   @RequirePermission('campaigns', 'VIEW')
   @Get()
-  list() {
-    return this.campaigns.listCampaigns();
+  list(@CurrentUser() user: CrmAuthUser, @Query('division') division?: string) {
+    return this.campaigns.listCampaigns(user, division ? Number(division) : null);
   }
 
   @RequirePermission('campaigns', 'VIEW')
@@ -29,8 +29,8 @@ export class CampaignsController {
 
   @RequirePermission('campaigns', 'FULL')
   @Delete('templates/:id')
-  deleteTemplate(@Param('id') id: string) {
-    return this.campaigns.deleteTemplate(Number(id));
+  deleteTemplate(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
+    return this.campaigns.deleteTemplate(user, Number(id));
   }
 
   @RequirePermission('campaigns', 'VIEW')

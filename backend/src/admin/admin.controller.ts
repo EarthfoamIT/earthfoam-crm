@@ -29,41 +29,54 @@ export class AdminController {
 
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
   @Post('teams')
-  createTeam(@Body() body: { name: string; erp_company_id: number; region?: string }) {
-    return this.admin.createTeam(body);
+  createTeam(
+    @CurrentUser() user: CrmAuthUser,
+    @Body() body: { name: string; erp_company_id: number; region?: string },
+  ) {
+    return this.admin.createTeam(user, body);
   }
 
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
   @Patch('teams/:id')
-  updateTeam(@Param('id') id: string, @Body() body: any) {
-    return this.admin.updateTeam(Number(id), body);
+  updateTeam(@CurrentUser() user: CrmAuthUser, @Param('id') id: string, @Body() body: any) {
+    return this.admin.updateTeam(user, Number(id), body);
   }
 
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
   @Delete('teams/:id')
-  deleteTeam(@Param('id') id: string) {
-    return this.admin.softDeleteTeam(Number(id));
+  deleteTeam(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
+    return this.admin.softDeleteTeam(user, Number(id));
   }
 
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN', 'MANAGER')
   @Get('teams/:id/members')
-  getTeamMembers(@Param('id') id: string) {
-    return this.admin.getTeamMembers(Number(id));
+  getTeamMembers(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
+    return this.admin.getTeamMembers(user, Number(id));
   }
 
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN', 'MANAGER')
   @Post('teams/:id/members')
   addTeamMember(
+    @CurrentUser() user: CrmAuthUser,
     @Param('id') id: string,
     @Body() body: { user_id: number; team_role?: 'LEAD' | 'MEMBER' },
   ) {
-    return this.admin.addTeamMember(Number(id), Number(body?.user_id), body?.team_role || 'MEMBER');
+    return this.admin.addTeamMember(
+      user,
+      Number(id),
+      Number(body?.user_id),
+      body?.team_role || 'MEMBER',
+    );
   }
 
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN', 'MANAGER')
   @Delete('teams/:id/members/:userId')
-  removeTeamMember(@Param('id') id: string, @Param('userId') userId: string) {
-    return this.admin.removeTeamMember(Number(id), Number(userId));
+  removeTeamMember(
+    @CurrentUser() user: CrmAuthUser,
+    @Param('id') id: string,
+    @Param('userId') userId: string,
+  ) {
+    return this.admin.removeTeamMember(user, Number(id), Number(userId));
   }
 
   @Get('users')
@@ -73,20 +86,20 @@ export class AdminController {
 
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
   @Post('users')
-  inviteUser(@Body() body: any) {
-    return this.admin.inviteUser(body);
+  inviteUser(@CurrentUser() user: CrmAuthUser, @Body() body: any) {
+    return this.admin.inviteUser(user, body);
   }
 
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
   @Patch('users/:id')
-  updateUser(@Param('id') id: string, @Body() body: any) {
-    return this.admin.updateUser(Number(id), body);
+  updateUser(@CurrentUser() user: CrmAuthUser, @Param('id') id: string, @Body() body: any) {
+    return this.admin.updateUser(user, Number(id), body);
   }
 
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN', 'MANAGER')
   @Get('users/:id/accessible-companies')
-  getUserAccessibleCompanies(@Param('id') id: string) {
-    return this.admin.getUserAccessibleCompanies(Number(id));
+  getUserAccessibleCompanies(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
+    return this.admin.getUserAccessibleCompanies(user, Number(id));
   }
 
   @Get('search')

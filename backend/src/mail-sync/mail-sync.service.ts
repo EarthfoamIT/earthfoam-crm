@@ -13,6 +13,7 @@ import { simpleParser } from 'mailparser';
 import crypto from 'crypto';
 import { DbService } from '../db/db.service';
 import { decryptSecret, encryptSecret } from '../common/crypto.util';
+import { getRequiredJwtSecret } from '../common/jwt.util';
 import { CrmAuthUser, splitCsv } from '../common/visibility.util';
 
 const INTERNAL_DOMAINS = new Set(['earthfoam.com', 'earthfoam.lk']);
@@ -51,6 +52,27 @@ function isGmailQuotaError(err: any): boolean {
 function isInternalAddress(addr?: string | null): boolean {
   const dom = String(addr || '').trim().toLowerCase().split('@')[1] || '';
   return INTERNAL_DOMAINS.has(dom);
+}
+
+function computeSharedThreadKey(
+  companyId: number | null,
+  rfcId: string,
+  subject?: string | null,
+  referencesRaw?: string | null,
+  inReplyToRaw?: string | null,
+): string {
+  const rootRef = String(referencesRaw || '').trim().split(/\s+/)[0] || '';
+  const inReplyTo = String(inReplyToRaw || '').trim().split(/\s+/)[0] || '';
+  const normalizedSubject = String(subject || '')
+    .replace(/^(?:\s*(?:re|fwd?|aw|sv|vs)\s*:\s*)+/i, '')
+    .trim()
+    .toLowerCase();
+
+  return (
+    rootRef ||
+    inReplyTo ||
+    (normalizedSubject ? `subj:${companyId || 0}:${normalizedSubject}` : rfcId)
+  ).slice(0, 250);
 }
 
 function extractEmailAddresses(raw?: string | null): string[] {
@@ -336,7 +358,7 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
     }
 
     const oauth2 = new google.auth.OAuth2(clientId, clientSecret, redirectUri);
-    const jwtSecret = this.config.get<string>('JWT_SECRET', 'dev_secret');
+    const jwtSecret = getRequiredJwtSecret(this.config);
     const statePayload = `${user.id}:${Date.now()}`;
     const sig = crypto.createHmac('sha256', jwtSecret).update(statePayload).digest('hex').slice(0, 16);
     const url = oauth2.generateAuthUrl({
@@ -364,7 +386,7 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
         throw new Error('OAuth state expired');
       }
 
-      const jwtSecret = this.config.get<string>('JWT_SECRET', 'dev_secret');
+      const jwtSecret = getRequiredJwtSecret(this.config);
       const expectedSig = crypto
         .createHmac('sha256', jwtSecret)
         .update(`${userIdStr}:${tsStr}`)
@@ -426,6 +448,47 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
       [accountId, userId],
     );
     return { ok: true };
+  }
+
+  async getTeamSyncStatus(user: CrmAuthUser) {
+    const clauses: string[] = ['u.is_active = 1', 'ma.is_active = 1'];
+    const params: any[] = [];
+
+    if (user.role === 'DIVISION_ADMIN') {
+      clauses.push('u.erp_company_id = ?');
+      params.push(Number(user.erp_company_id ?? 3));
+    } else if (user.role === 'MANAGER') {
+      const teamIds = (user.teamIds || []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+      if (teamIds.length > 0) {
+        const ph = teamIds.map(() => '?').join(',');
+        clauses.push(
+          `(u.id = ? OR EXISTS (SELECT 1 FROM crm_team_members tm WHERE tm.user_id = u.id AND tm.team_id IN (${ph})))`,
+        );
+        params.push(user.id, ...teamIds);
+      } else {
+        clauses.push('u.id = ?');
+        params.push(user.id);
+      }
+    }
+
+    return this.db.query<any[]>(
+      `SELECT
+         ma.id,
+         ma.user_id,
+         u.full_name,
+         u.email AS user_email,
+         u.role,
+         ma.provider,
+         ma.email AS mailbox_email,
+         ma.last_synced_at,
+         ma.last_error,
+         (SELECT COUNT(*) FROM crm_emails e WHERE e.mail_account_id = ma.id) AS synced_count
+       FROM crm_mail_accounts ma
+       INNER JOIN crm_users u ON u.id = ma.user_id
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY u.full_name ASC, ma.id ASC`,
+      params,
+    );
   }
 
   private async buildMatchingIndex() {
@@ -676,6 +739,8 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
         const subject = getHeader('Subject') || '(no subject)';
         const dateRaw = getHeader('Date');
         const rfcId = getHeader('Message-ID') || `gmail-${msg.id}`;
+        const refsRaw = getHeader('References');
+        const inReplyToRaw = getHeader('In-Reply-To');
 
         const fromAddrs = extractEmailAddresses(fromRaw);
         const fromAddr = fromAddrs[0] || accountEmail;
@@ -707,6 +772,14 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
         const sentAt = dateRaw ? new Date(dateRaw) : msg.internalDate ? new Date(Number(msg.internalDate)) : new Date();
         const snippet = extractCleanSnippet(bodyText, msg.snippet || subject);
 
+        const sharedThreadKey = computeSharedThreadKey(
+          match.companyId,
+          rfcId,
+          subject,
+          refsRaw,
+          inReplyToRaw,
+        );
+
         const res: any = await this.db.execute(
           `INSERT IGNORE INTO crm_emails
             (rfc_message_id, thread_key, company_id, contact_id, mail_account_id, direction,
@@ -714,7 +787,7 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             rfcId.slice(0, 480),
-            String(msg.threadId || rfcId).slice(0, 250),
+            sharedThreadKey,
             match.companyId,
             match.contactId,
             account.id,
@@ -828,12 +901,13 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
               const rfcId = env?.messageId || `imap-${account.id}-${box}-${msg.uid}`;
               const fromAddr = String(env?.from?.[0]?.address || '').toLowerCase();
               const toAddrs = (env?.to || []).map((a: any) => String(a.address || '').toLowerCase()).filter(Boolean);
+              const ccAddrs = (env?.cc || []).map((a: any) => String(a.address || '').toLowerCase()).filter(Boolean);
 
-              const allParticipants = [fromAddr, ...toAddrs].filter(Boolean);
+              const allParticipants = [fromAddr, ...toAddrs, ...ccAddrs].filter(Boolean);
               if (allParticipants.length > 0 && allParticipants.every((a) => isInternalAddress(a))) {
                 continue;
               }
-              const candidates = (box === 'Sent' ? toAddrs : [fromAddr]).filter(
+              const candidates = (box === 'Sent' ? [...toAddrs, ...ccAddrs] : [fromAddr]).filter(
                 (addr) => addr && !isInternalAddress(addr),
               );
               let match: { companyId: number | null; contactId: number | null } | null = null;
@@ -874,24 +948,20 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
                 }
               }
 
-              const normalizedSubject = String(env?.subject || '')
-                .replace(/^(?:\s*(?:re|fwd?|aw|sv|vs)\s*:\s*)+/i, '')
-                .trim()
-                .toLowerCase();
-              const imapThreadKey = (
-                rootReference ||
-                env?.inReplyTo ||
-                (normalizedSubject
-                  ? `subj:${match.companyId || 0}:${normalizedSubject}`
-                  : rfcId)
-              ).slice(0, 250);
+              const imapThreadKey = computeSharedThreadKey(
+                match.companyId,
+                rfcId,
+                env?.subject || '',
+                rootReference,
+                env?.inReplyTo,
+              );
               const snippet = extractCleanSnippet(bodyText, env?.subject || '');
 
               const res: any = await this.db.execute(
                 `INSERT IGNORE INTO crm_emails
                   (rfc_message_id, thread_key, company_id, contact_id, mail_account_id, direction,
-                   from_email, to_emails, subject, snippet, body_text, has_attachments, sent_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                   from_email, to_emails, cc_emails, subject, snippet, body_text, has_attachments, sent_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                   rfcId,
                   imapThreadKey,
@@ -901,6 +971,7 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
                   box === 'Sent' ? 'OUTBOUND' : 'INBOUND',
                   fromAddr,
                   toAddrs.join(', '),
+                  ccAddrs.length > 0 ? ccAddrs.join(', ') : null,
                   env?.subject || '(no subject)',
                   snippet,
                   bodyText || null,

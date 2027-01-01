@@ -28,7 +28,7 @@ export class ContactsController {
 
   @RequirePermission('people', 'FULL')
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.contacts.softDelete(Number(id));
+  remove(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
+    return this.contacts.softDelete(user, Number(id));
   }
 }

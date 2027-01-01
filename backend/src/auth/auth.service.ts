@@ -1,19 +1,24 @@
-import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Injectable, OnModuleInit, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { google } from 'googleapis';
 import jwt from 'jsonwebtoken';
 import { encryptSecret } from '../common/crypto.util';
+import { getRequiredJwtSecret } from '../common/jwt.util';
 import { parseUserPermissions } from '../common/visibility.util';
 import { DbService } from '../db/db.service';
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
   constructor(
     private readonly db: DbService,
     private readonly config: ConfigService,
   ) {}
+
+  onModuleInit() {
+    getRequiredJwtSecret(this.config);
+  }
 
   async login(emailRaw: string, passwordRaw: string) {
     const email = String(emailRaw || '').trim().toLowerCase();
@@ -53,7 +58,7 @@ export class AuthService {
 
     const token = jwt.sign(
       { sub: Number(user.id), email: user.email, role: user.role },
-      this.config.get<string>('JWT_SECRET', 'dev_secret'),
+      getRequiredJwtSecret(this.config),
       { expiresIn: this.config.get<string>('JWT_EXPIRES_IN', '7d') as any },
     );
 
@@ -124,7 +129,7 @@ export class AuthService {
     }
 
     const oauth2 = new google.auth.OAuth2(clientId, clientSecret, redirectUri);
-    const jwtSecret = this.config.get<string>('JWT_SECRET', 'dev_secret');
+    const jwtSecret = getRequiredJwtSecret(this.config);
     const statePayload = `login:${Date.now()}`;
     const sig = crypto.createHmac('sha256', jwtSecret).update(statePayload).digest('hex').slice(0, 16);
 
@@ -158,7 +163,7 @@ export class AuthService {
         throw new Error('Login session expired. Please try again.');
       }
 
-      const jwtSecret = this.config.get<string>('JWT_SECRET', 'dev_secret');
+      const jwtSecret = getRequiredJwtSecret(this.config);
       const expectedSig = crypto
         .createHmac('sha256', jwtSecret)
         .update(`login:${tsStr}`)

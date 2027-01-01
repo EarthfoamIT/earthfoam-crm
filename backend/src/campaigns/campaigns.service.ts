@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import ExcelJS from 'exceljs';
 import { DbService } from '../db/db.service';
 import { CrmAuthUser, buildCompanyVisibilityWhere, splitCsv } from '../common/visibility.util';
@@ -160,17 +160,44 @@ export class CampaignsService {
     return { id: Number(res.insertId), name };
   }
 
-  async deleteTemplate(id: number) {
+  async deleteTemplate(user: CrmAuthUser, id: number) {
+    const rows = await this.db.query<any[]>(
+      `SELECT id, erp_company_id, created_by FROM crm_email_templates WHERE id = ? LIMIT 1`,
+      [id],
+    );
+    const tpl = rows?.[0];
+    if (!tpl) throw new BadRequestException('Template not found.');
+    if (user.role !== 'SUPER_ADMIN') {
+      const callerDiv = Number(user.erp_company_id ?? 3);
+      if (tpl.erp_company_id == null && Number(tpl.created_by) !== Number(user.id)) {
+        throw new ForbiddenException('Only Super Admins can delete global templates.');
+      }
+      if (tpl.erp_company_id != null && Number(tpl.erp_company_id) !== callerDiv) {
+        throw new ForbiddenException('Cannot delete templates from another division.');
+      }
+    }
     await this.db.execute(`DELETE FROM crm_email_templates WHERE id = ?`, [id]);
     return { ok: true };
   }
 
-  listCampaigns() {
+  listCampaigns(user: CrmAuthUser, division?: number | null) {
+    const clauses: string[] = [];
+    const params: any[] = [];
+    if (user.role !== 'SUPER_ADMIN') {
+      clauses.push(`u.erp_company_id = ?`);
+      params.push(Number(user.erp_company_id ?? 3));
+    } else if (division === 3 || division === 7) {
+      clauses.push(`u.erp_company_id = ?`);
+      params.push(division);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     return this.db.query(
       `SELECT c.*, u.full_name AS created_by_name
        FROM crm_campaigns c
        LEFT JOIN crm_users u ON u.id = c.created_by
+       ${whereSql}
        ORDER BY c.created_at DESC LIMIT 50`,
+      params,
     );
   }
 

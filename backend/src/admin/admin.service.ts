@@ -51,17 +51,68 @@ export class AdminService {
     );
   }
 
-  async createTeam(body: { name: string; erp_company_id: number; region?: string }) {
+  private async assertTeamAccess(user: CrmAuthUser, teamId: number, requireAdmin = false) {
+    const rows = await this.db.query<any[]>(
+      `SELECT id, erp_company_id, is_active FROM crm_teams WHERE id = ? LIMIT 1`,
+      [teamId],
+    );
+    const team = rows?.[0];
+    if (!team || !team.is_active) throw new BadRequestException('Team not found.');
+
+    if (user.role === 'SUPER_ADMIN') return team;
+
+    const callerDiv = Number(user.erp_company_id ?? 3);
+    if (Number(team.erp_company_id) !== callerDiv) {
+      throw new ForbiddenException('Cannot access or modify teams in another division.');
+    }
+    if (user.role === 'DIVISION_ADMIN') return team;
+
+    if (requireAdmin || user.role !== 'MANAGER') {
+      throw new ForbiddenException('Insufficient permissions for team management.');
+    }
+    if (!Array.isArray(user.teamIds) || !user.teamIds.includes(Number(teamId))) {
+      throw new ForbiddenException('Managers can only manage teams they belong to.');
+    }
+    return team;
+  }
+
+  private async filterDivisionTeams(callerDiv: number, rawTeamIds: any[]): Promise<number[]> {
+    const ids = Array.from(
+      new Set((rawTeamIds || []).map(Number).filter((n) => Number.isFinite(n) && n > 0)),
+    );
+    if (ids.length === 0) return [];
+    const rows = await this.db.query<any[]>(
+      `SELECT id, erp_company_id FROM crm_teams WHERE is_active = 1 AND id IN (${ids.map(() => '?').join(',')})`,
+      ids,
+    );
+    for (const r of rows) {
+      if (Number(r.erp_company_id) !== callerDiv) {
+        throw new ForbiddenException('Cannot assign users to teams from another division.');
+      }
+    }
+    return rows.map((r) => Number(r.id));
+  }
+
+  async createTeam(user: CrmAuthUser, body: { name: string; erp_company_id: number; region?: string }) {
     const name = String(body?.name || '').trim();
     if (!name) throw new BadRequestException('Team name is required.');
+    const erpCompanyId =
+      user.role === 'SUPER_ADMIN'
+        ? Number(body?.erp_company_id || 3)
+        : Number(user.erp_company_id ?? 3);
     const res = await this.db.execute(
       `INSERT INTO crm_teams (name, erp_company_id, region) VALUES (?, ?, ?)`,
-      [name, Number(body?.erp_company_id || 3), body?.region || null],
+      [name, erpCompanyId, body?.region || null],
     );
     return { id: Number(res.insertId), name };
   }
 
-  async updateTeam(id: number, body: { name?: string; erp_company_id?: number; region?: string }) {
+  async updateTeam(
+    user: CrmAuthUser,
+    id: number,
+    body: { name?: string; erp_company_id?: number; region?: string },
+  ) {
+    await this.assertTeamAccess(user, id, true);
     const fields: string[] = [];
     const params: any[] = [];
     if (body.name !== undefined) {
@@ -71,6 +122,12 @@ export class AdminService {
       params.push(n);
     }
     if (body.erp_company_id !== undefined) {
+      if (
+        user.role !== 'SUPER_ADMIN' &&
+        Number(body.erp_company_id) !== Number(user.erp_company_id ?? 3)
+      ) {
+        throw new ForbiddenException('Cannot move a team to another division.');
+      }
       fields.push('erp_company_id = ?');
       params.push(Number(body.erp_company_id));
     }
@@ -85,12 +142,14 @@ export class AdminService {
     return { ok: true, id };
   }
 
-  async softDeleteTeam(id: number) {
+  async softDeleteTeam(user: CrmAuthUser, id: number) {
+    await this.assertTeamAccess(user, id, true);
     await this.db.execute(`UPDATE crm_teams SET is_active = 0 WHERE id = ?`, [id]);
     return { ok: true, id };
   }
 
-  getTeamMembers(teamId: number) {
+  async getTeamMembers(user: CrmAuthUser, teamId: number) {
+    await this.assertTeamAccess(user, teamId, false);
     return this.db.query(
       `SELECT u.id, u.full_name, u.email, u.role, tm.team_role
        FROM crm_team_members tm
@@ -101,7 +160,32 @@ export class AdminService {
     );
   }
 
-  async addTeamMember(teamId: number, userId: number, teamRole: 'LEAD' | 'MEMBER' = 'MEMBER') {
+  async addTeamMember(
+    user: CrmAuthUser,
+    teamId: number,
+    userId: number,
+    teamRole: 'LEAD' | 'MEMBER' = 'MEMBER',
+  ) {
+    const team = await this.assertTeamAccess(user, teamId, false);
+    const targetRows = await this.db.query<any[]>(
+      `SELECT id, role, erp_company_id FROM crm_users WHERE id = ? LIMIT 1`,
+      [userId],
+    );
+    const target = targetRows?.[0];
+    if (!target) throw new BadRequestException('User not found.');
+
+    if (user.role !== 'SUPER_ADMIN') {
+      if (Number(target.erp_company_id) !== Number(team.erp_company_id)) {
+        throw new ForbiddenException('Cannot add a user from another division to this team.');
+      }
+      if (
+        user.role === 'MANAGER' &&
+        (target.role === 'SUPER_ADMIN' || target.role === 'DIVISION_ADMIN')
+      ) {
+        throw new ForbiddenException('Managers cannot modify admin team memberships.');
+      }
+    }
+
     await this.db.execute(
       `INSERT INTO crm_team_members (team_id, user_id, team_role) VALUES (?, ?, ?)
        ON DUPLICATE KEY UPDATE team_role = VALUES(team_role)`,
@@ -110,7 +194,25 @@ export class AdminService {
     return { ok: true };
   }
 
-  async removeTeamMember(teamId: number, userId: number) {
+  async removeTeamMember(user: CrmAuthUser, teamId: number, userId: number) {
+    await this.assertTeamAccess(user, teamId, false);
+    if (user.role !== 'SUPER_ADMIN') {
+      const targetRows = await this.db.query<any[]>(
+        `SELECT id, role, erp_company_id FROM crm_users WHERE id = ? LIMIT 1`,
+        [userId],
+      );
+      const target = targetRows?.[0];
+      if (target && Number(target.erp_company_id) !== Number(user.erp_company_id ?? 3)) {
+        throw new ForbiddenException('Cannot modify users in another division.');
+      }
+      if (
+        user.role === 'MANAGER' &&
+        target &&
+        (target.role === 'SUPER_ADMIN' || target.role === 'DIVISION_ADMIN')
+      ) {
+        throw new ForbiddenException('Managers cannot remove admins from a team.');
+      }
+    }
     await this.db.execute(`DELETE FROM crm_team_members WHERE team_id = ? AND user_id = ?`, [
       teamId,
       userId,
@@ -141,16 +243,33 @@ export class AdminService {
     }));
   }
 
-  async inviteUser(body: any) {
+  async inviteUser(caller: CrmAuthUser, body: any) {
     const email = String(body?.email || '').trim().toLowerCase();
     const fullName = String(body?.full_name || '').trim();
     if (!email || !fullName) throw new BadRequestException('Email and full name are required.');
 
-    const role = body?.role || 'REP';
+    const role = String(body?.role || 'REP').toUpperCase();
+    if (!['SUPER_ADMIN', 'DIVISION_ADMIN', 'MANAGER', 'REP'].includes(role)) {
+      throw new BadRequestException('Invalid role.');
+    }
+    if (caller.role !== 'SUPER_ADMIN') {
+      if (role === 'SUPER_ADMIN' || role === 'DIVISION_ADMIN') {
+        throw new ForbiddenException('Only Super Admins can create Admin accounts.');
+      }
+    }
+
     const erpCompanyId =
-      role === 'SUPER_ADMIN' && (body?.erp_company_id === null || body?.erp_company_id === '')
-        ? null
-        : Number(body?.erp_company_id || 3);
+      caller.role === 'SUPER_ADMIN'
+        ? role === 'SUPER_ADMIN' && (body?.erp_company_id === null || body?.erp_company_id === '')
+          ? null
+          : Number(body?.erp_company_id || 3)
+        : Number(caller.erp_company_id ?? 3);
+
+    const rawTeamIds: number[] = Array.isArray(body?.team_ids) ? body.team_ids : [];
+    const teamIds =
+      caller.role === 'SUPER_ADMIN'
+        ? rawTeamIds.map(Number).filter((n) => Number.isFinite(n) && n > 0)
+        : await this.filterDivisionTeams(Number(caller.erp_company_id ?? 3), rawTeamIds);
 
     const authProvider =
       body?.auth_provider || (email.endsWith('@earthfoam.com') ? 'GOOGLE' : 'PASSWORD');
@@ -178,7 +297,6 @@ export class AdminService {
       ],
     );
     const userId = Number(res.insertId);
-    const teamIds: number[] = Array.isArray(body?.team_ids) ? body.team_ids : [];
     for (const tid of teamIds) {
       await this.db.execute(
         `INSERT IGNORE INTO crm_team_members (team_id, user_id, team_role) VALUES (?, ?, ?)`,
@@ -188,7 +306,48 @@ export class AdminService {
     return { id: userId, email, full_name: fullName };
   }
 
-  async updateUser(id: number, body: any) {
+  async updateUser(caller: CrmAuthUser, id: number, body: any) {
+    const existingRows = await this.db.query<any[]>(
+      `SELECT id, role, erp_company_id FROM crm_users WHERE id = ? LIMIT 1`,
+      [id],
+    );
+    const target = existingRows?.[0];
+    if (!target) throw new BadRequestException('User not found.');
+
+    const callerDiv = Number(caller.erp_company_id ?? 3);
+    if (caller.role !== 'SUPER_ADMIN') {
+      if (target.role === 'SUPER_ADMIN') {
+        throw new ForbiddenException('Only Super Admins can modify Super Admin accounts.');
+      }
+      if (Number(target.erp_company_id) !== callerDiv) {
+        throw new ForbiddenException('Cannot modify users in another division.');
+      }
+      if (target.role === 'DIVISION_ADMIN' && Number(target.id) !== Number(caller.id)) {
+        throw new ForbiddenException('Cannot modify another Division Admin account.');
+      }
+      if (body.role !== undefined) {
+        const nextRole = String(body.role).toUpperCase();
+        if (nextRole === 'SUPER_ADMIN') {
+          throw new ForbiddenException('Cannot grant Super Admin role.');
+        }
+        if (Number(target.id) === Number(caller.id) && nextRole !== target.role) {
+          throw new ForbiddenException('Cannot change your own role.');
+        }
+        if (nextRole === 'DIVISION_ADMIN' && target.role !== 'DIVISION_ADMIN') {
+          throw new ForbiddenException('Only Super Admins can promote users to Division Admin.');
+        }
+      }
+      if (
+        body.erp_company_id !== undefined &&
+        Number(body.erp_company_id) !== callerDiv
+      ) {
+        throw new ForbiddenException('Cannot move a user to another division.');
+      }
+      if (body.is_active !== undefined && Number(target.id) === Number(caller.id) && !body.is_active) {
+        throw new ForbiddenException('Cannot deactivate your own account.');
+      }
+    }
+
     const fields: string[] = [];
     const params: any[] = [];
     if (body.email !== undefined) {
@@ -229,8 +388,8 @@ export class AdminService {
       fields.push('is_active = ?');
       params.push(body.is_active ? 1 : 0);
     }
+    const effectiveRole = String(body.role || target.role || 'REP').toUpperCase();
     if (body.permissions !== undefined) {
-      const effectiveRole = body.role || 'REP';
       fields.push('permissions_json = ?');
       params.push(
         effectiveRole === 'SUPER_ADMIN' || effectiveRole === 'DIVISION_ADMIN'
@@ -243,9 +402,13 @@ export class AdminService {
       await this.db.execute(`UPDATE crm_users SET ${fields.join(', ')} WHERE id = ?`, params);
     }
     if (Array.isArray(body.team_ids)) {
+      const validTeamIds =
+        caller.role === 'SUPER_ADMIN'
+          ? body.team_ids.map(Number).filter((n: number) => Number.isFinite(n) && n > 0)
+          : await this.filterDivisionTeams(callerDiv, body.team_ids);
       await this.db.execute(`DELETE FROM crm_team_members WHERE user_id = ?`, [id]);
-      const memberRole = body.role === 'MANAGER' ? 'LEAD' : 'MEMBER';
-      for (const tid of body.team_ids) {
+      const memberRole = effectiveRole === 'MANAGER' ? 'LEAD' : 'MEMBER';
+      for (const tid of validTeamIds) {
         await this.db.execute(
           `INSERT IGNORE INTO crm_team_members (team_id, user_id, team_role) VALUES (?, ?, ?)`,
           [Number(tid), id, memberRole],
@@ -255,7 +418,7 @@ export class AdminService {
     return { ok: true, id };
   }
 
-  async getUserAccessibleCompanies(targetUserId: number) {
+  async getUserAccessibleCompanies(caller: CrmAuthUser, targetUserId: number) {
     const rows = await this.db.query<any[]>(
       `SELECT id, email, full_name, role, erp_company_id, erp_user_id, managed_regions, managed_countries, permissions_json
        FROM crm_users WHERE id = ? LIMIT 1`,
@@ -271,6 +434,23 @@ export class AdminService {
       [targetUserId],
     );
     const teamIds = teamRows.map((t) => Number(t.id));
+
+    if (caller.role === 'DIVISION_ADMIN') {
+      if (u.role === 'SUPER_ADMIN' || Number(u.erp_company_id) !== Number(caller.erp_company_id ?? 3)) {
+        throw new ForbiddenException('Cannot inspect users outside your division.');
+      }
+    } else if (caller.role === 'MANAGER') {
+      const sameDiv = Number(u.erp_company_id) === Number(caller.erp_company_id ?? 3);
+      const sharesTeam = teamIds.some((tid) => (caller.teamIds || []).includes(tid));
+      if (
+        Number(targetUserId) !== Number(caller.id) &&
+        (!sameDiv || !sharesTeam || u.role === 'SUPER_ADMIN' || u.role === 'DIVISION_ADMIN')
+      ) {
+        throw new ForbiddenException('Managers can only inspect accessible companies for their team members.');
+      }
+    } else if (caller.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Insufficient permissions.');
+    }
     const teamNameMap = new Map(teamRows.map((t) => [Number(t.id), String(t.name)]));
     const managedRegions = splitCsv(u.managed_regions);
     const managedCountries = splitCsv(u.managed_countries);
@@ -471,14 +651,45 @@ export class AdminService {
   }
 
   async createActivity(user: CrmAuthUser, body: any) {
+    const allowedTypes = new Set(['NOTE', 'CALL', 'MEETING', 'TASK']);
+    const actType = String(body?.activity_type || 'NOTE').toUpperCase();
+    if (!allowedTypes.has(actType)) {
+      throw new BadRequestException('Invalid activity type.');
+    }
+
+    const companyId = body?.company_id ? Number(body.company_id) : null;
+    const opportunityId = body?.opportunity_id ? Number(body.opportunity_id) : null;
+
+    if (companyId) {
+      const compVis = buildCompanyVisibilityWhere(user, 'c', null);
+      const compRows = await this.db.query<any[]>(
+        `SELECT c.id FROM crm_companies c WHERE c.id = ? AND ${compVis.sql} LIMIT 1`,
+        [companyId, ...compVis.params],
+      );
+      if (!compRows?.[0]) {
+        throw new ForbiddenException('You do not have access to this company.');
+      }
+    }
+
+    if (opportunityId) {
+      const oppVis = buildOpportunityVisibilityWhere(user, 'o', 'c', null);
+      const oppRows = await this.db.query<any[]>(
+        `SELECT o.id FROM crm_opportunities o LEFT JOIN crm_companies c ON c.id = o.company_id WHERE o.id = ? AND ${oppVis.sql} LIMIT 1`,
+        [opportunityId, ...oppVis.params],
+      );
+      if (!oppRows?.[0]) {
+        throw new ForbiddenException('You do not have access to this opportunity.');
+      }
+    }
+
     const res = await this.db.execute(
       `INSERT INTO crm_activities (company_id, contact_id, opportunity_id, activity_type, subject, body, due_at, assigned_to, created_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        body?.company_id ? Number(body.company_id) : null,
+        companyId,
         body?.contact_id ? Number(body.contact_id) : null,
-        body?.opportunity_id ? Number(body.opportunity_id) : null,
-        body?.activity_type || 'NOTE',
+        opportunityId,
+        actType,
         body?.subject || null,
         body?.body || null,
         body?.due_at || null,

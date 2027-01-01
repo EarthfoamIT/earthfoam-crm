@@ -265,6 +265,12 @@ export const SettingsPage: React.FC = () => {
     queryFn: async () => (await api.get('/mail-accounts/me')).data,
   });
 
+  const { data: teamMailHealth = [] } = useQuery({
+    queryKey: ['team-mail-health'],
+    enabled: canViewUsersTeams,
+    queryFn: async () => (await api.get('/mail-accounts/team-status')).data,
+  });
+
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -666,6 +672,54 @@ export const SettingsPage: React.FC = () => {
           )}
         </div>
       </Card>
+
+      {canViewUsersTeams ? (
+        <Card
+          title="Team Mailbox Sync Health"
+          subtitle="Monitor connected Gmail & IceWarp mailboxes across your team"
+        >
+          <div className="divide-y divide-border-subtle text-xs">
+            {teamMailHealth.length === 0 ? (
+              <div className="py-4 text-center text-muted">
+                No active team mailboxes connected yet.
+              </div>
+            ) : (
+              teamMailHealth.map((m: any) => {
+                const lastMs = m.last_synced_at ? new Date(m.last_synced_at).getTime() : 0;
+                const staleHours = lastMs ? (Date.now() - lastMs) / 3600000 : 999;
+                const hasError = Boolean(m.last_error);
+                const isStale = !lastMs || staleHours > 24;
+                return (
+                  <div
+                    key={`tmh-${m.id}`}
+                    className="py-2 flex items-center justify-between gap-2 flex-wrap"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-ink truncate">
+                        {m.full_name}{' '}
+                        <span className="font-normal text-muted">({m.mailbox_email})</span>
+                      </div>
+                      <div className="text-[11px] text-muted">
+                        {m.provider} · {Number(m.synced_count || 0).toLocaleString()} synced · Last:{' '}
+                        {m.last_synced_at ? formatDateTime(m.last_synced_at) : 'Never'}
+                      </div>
+                      {hasError ? (
+                        <div className="text-[11px] text-[#B42318] mt-0.5 truncate">
+                          Error: {m.last_error}
+                        </div>
+                      ) : null}
+                    </div>
+                    <StatusChip
+                      label={hasError ? 'Sync Error' : isStale ? 'Stale (>24h)' : 'Healthy'}
+                      tone={hasError ? 'danger' : isStale ? 'warning' : 'success'}
+                    />
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </Card>
+      ) : null}
 
       {/* Personal Email Signature */}
       <Card

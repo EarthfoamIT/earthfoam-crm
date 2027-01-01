@@ -30,6 +30,12 @@ export class CompaniesController {
     return this.companies.list(user, query);
   }
 
+  @RequirePermission('companies', 'VIEW')
+  @Get('options')
+  listOptions(@CurrentUser() user: CrmAuthUser, @Query('division') division?: string) {
+    return this.companies.listOptions(user, division ? Number(division) : null);
+  }
+
   @RequirePermission('companies', 'FULL')
   @Post('import-excel')
   @UseInterceptors(FileInterceptor('file'))

@@ -99,32 +99,32 @@ const TOPIC_RULES: Array<{ label: string; tone: ThreadTopicTone; re: RegExp }> =
   {
     label: 'Pricing',
     tone: 'brand',
-    re: /\b(price|pricing|quote|quotation|rate|cost|proforma|cif|fob|discount)\b/i,
+    re: /\b(price|prices|pricing|quote|quotes|quoted|quotation|rate|rates|cost|costs|proforma|cif|fob|discount)\b/i,
   },
   {
     label: 'Samples',
     tone: 'info',
-    re: /\b(sample|samples|swatch|trial|test piece|prototype)\b/i,
+    re: /\b(sample|samples|sampling|swatch|swatches|trial|test piece|prototype)\b/i,
   },
   {
     label: 'PO / Order',
     tone: 'success',
-    re: /\b(po|purchase order|order no|order confirmation|container|qty|quantity|production confirmation)\b/i,
+    re: /\b(po|purchase order|order no|order confirmation|container|containers|qty|quantity|production confirmation)\b/i,
   },
   {
     label: 'Shipment',
     tone: 'neutral',
-    re: /\b(ship|shipment|vessel|bl|bill of lading|eta|etd|tracking|freight|port|dispatch|delivery)\b/i,
+    re: /\b(ship|ships|shipped|shipping|shipment|shipments|vessel|bl|bill of lading|eta|etd|tracking|freight|port|dispatch|dispatched|delivery)\b/i,
   },
   {
     label: 'QC / Spec',
     tone: 'warning',
-    re: /\b(qc|quality|density|ild|spec|specification|firmness|complaint|defect|issue)\b/i,
+    re: /\b(qc|quality|density|ild|spec|specs|specification|firmness|complaint|defect|issue)\b/i,
   },
   {
     label: 'Certificates',
     tone: 'info',
-    re: /\b(gols|oeko|certif|coa|msds|test report|audit|organic)\b/i,
+    re: /\b(gols|oeko|certif\w*|coa|msds|test report|audit|organic)\b/i,
   },
 ];
 
@@ -138,7 +138,6 @@ export function detectThreadTopics(
   for (const rule of TOPIC_RULES) {
     if (rule.re.test(haystack)) {
       tags.push({ label: rule.label, tone: rule.tone });
-      if (tags.length >= 2) break;
     }
   }
   return tags;

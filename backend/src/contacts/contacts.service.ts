@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { DbService } from '../db/db.service';
 import { CrmAuthUser, buildCompanyVisibilityWhere, splitCsv } from '../common/visibility.util';
 
@@ -163,12 +163,51 @@ export class ContactsService {
     return { id: Number(res.insertId), full_name: fullName, company_id: companyId };
   }
 
-  async update(user: CrmAuthUser, id: number, body: any) {
-    const existing = await this.db.query<any[]>(
-      `SELECT id, erp_company_id FROM crm_contacts WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
-      [id],
+  private async assertContactAccess(user: CrmAuthUser, contactId: number) {
+    const rows = await this.db.query<any[]>(
+      `SELECT id, company_id, erp_company_id, owner_id
+       FROM crm_contacts
+       WHERE id = ? AND deleted_at IS NULL
+       LIMIT 1`,
+      [contactId],
     );
-    if (!existing?.[0]) throw new BadRequestException('Contact not found.');
+    const ct = rows?.[0];
+    if (!ct) throw new BadRequestException('Contact not found.');
+
+    if (user.role !== 'SUPER_ADMIN') {
+      if (Number(ct.erp_company_id) !== Number(user.erp_company_id ?? 3)) {
+        throw new ForbiddenException('Cannot access contacts in another division.');
+      }
+    }
+
+    if (ct.company_id) {
+      const compVis = buildCompanyVisibilityWhere(user, 'c', null);
+      const compRows = await this.db.query<any[]>(
+        `SELECT c.id FROM crm_companies c WHERE c.id = ? AND ${compVis.sql} LIMIT 1`,
+        [Number(ct.company_id), ...compVis.params],
+      );
+      if (!compRows?.[0]) {
+        throw new ForbiddenException('You do not have access to this contact’s company.');
+      }
+    } else if (user.role === 'REP' && Number(ct.owner_id) !== Number(user.id)) {
+      throw new ForbiddenException('You do not have access to this contact.');
+    }
+    return ct;
+  }
+
+  async update(user: CrmAuthUser, id: number, body: any) {
+    await this.assertContactAccess(user, id);
+
+    if (body.company_id !== undefined && body.company_id) {
+      const compVis = buildCompanyVisibilityWhere(user, 'c', null);
+      const targetComp = await this.db.query<any[]>(
+        `SELECT c.id FROM crm_companies c WHERE c.id = ? AND ${compVis.sql} LIMIT 1`,
+        [Number(body.company_id), ...compVis.params],
+      );
+      if (!targetComp?.[0]) {
+        throw new ForbiddenException('You do not have access to the target company.');
+      }
+    }
 
     const fields: string[] = [];
     const params: any[] = [];
@@ -214,7 +253,8 @@ export class ContactsService {
     return updated;
   }
 
-  async softDelete(id: number) {
+  async softDelete(user: CrmAuthUser, id: number) {
+    await this.assertContactAccess(user, id);
     await this.db.execute(`UPDATE crm_contacts SET deleted_at = NOW() WHERE id = ?`, [id]);
     return { ok: true, id };
   }

@@ -85,7 +85,7 @@ export const PeoplePage: React.FC = () => {
   const { data: companies = [] } = useQuery({
     queryKey: ['companies-mini', division],
     queryFn: async () =>
-      (await api.get(`/companies${division ? `?division=${division}` : ''}`)).data,
+      (await api.get(`/companies/options${division ? `?division=${division}` : ''}`)).data,
   });
 
   const { data: users = [] } = useQuery({

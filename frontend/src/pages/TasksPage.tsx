@@ -12,6 +12,7 @@ export const TasksPage: React.FC = () => {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [filter, setFilter] = useState<'overdue' | 'today' | 'open' | 'completed'>('open');
+  const [repFilter, setRepFilter] = useState<string>('');
   const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({
@@ -30,7 +31,7 @@ export const TasksPage: React.FC = () => {
   const { data: companies = [] } = useQuery({
     queryKey: ['companies-mini', division],
     queryFn: async () =>
-      (await api.get(`/companies${division ? `?division=${division}` : ''}`)).data,
+      (await api.get(`/companies/options${division ? `?division=${division}` : ''}`)).data,
   });
 
   const { data: openOpps = [] } = useQuery({
@@ -49,8 +50,17 @@ export const TasksPage: React.FC = () => {
     [tasks, todayStr],
   );
 
+  const availableReps = useMemo(() => {
+    const names = new Set<string>();
+    for (const t of tasks as any[]) {
+      if (t.assigned_to_name) names.add(String(t.assigned_to_name));
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [tasks]);
+
   const filtered = useMemo(() => {
     return tasks.filter((t: any) => {
+      if (repFilter && String(t.assigned_to_name || '') !== repFilter) return false;
       const done = Boolean(t.completed_at);
       if (filter === 'completed') return done;
       if (done) return false;
@@ -59,7 +69,7 @@ export const TasksPage: React.FC = () => {
       if (filter === 'today') return due === todayStr;
       return true;
     });
-  }, [tasks, filter, todayStr]);
+  }, [tasks, filter, repFilter, todayStr]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,6 +126,21 @@ export const TasksPage: React.FC = () => {
             {f.label}
           </button>
         ))}
+        {availableReps.length > 1 ? (
+          <select
+            value={repFilter}
+            onChange={(e) => setRepFilter(e.target.value)}
+            aria-label="Filter tasks by rep"
+            className="h-7 rounded-full border border-border bg-white px-2.5 text-xs text-body ml-auto"
+          >
+            <option value="">All Reps</option>
+            {availableReps.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        ) : null}
       </div>
 
       <Card>

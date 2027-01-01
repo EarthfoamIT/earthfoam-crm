@@ -1,6 +1,11 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { DbService } from '../db/db.service';
-import { CrmAuthUser, buildOpportunityVisibilityWhere, splitCsv } from '../common/visibility.util';
+import {
+  CrmAuthUser,
+  buildCompanyVisibilityWhere,
+  buildOpportunityVisibilityWhere,
+  splitCsv,
+} from '../common/visibility.util';
 
 const APPROX_USD_RATES: Record<string, number> = {
   USD: 1,
@@ -298,7 +303,17 @@ export class OpportunitiesService {
         params.push(body[col] === '' ? null : body[col]);
       }
     }
-    for (const fk of ['owner_id', 'team_id', 'stage_id', 'company_id', 'contact_id']) {
+    if (body.company_id !== undefined && body.company_id) {
+      const compVis = buildCompanyVisibilityWhere(user, 'c', null);
+      const compRows = await this.db.query<any[]>(
+        `SELECT c.id FROM crm_companies c WHERE c.id = ? AND ${compVis.sql} LIMIT 1`,
+        [Number(body.company_id), ...compVis.params],
+      );
+      if (!compRows?.[0]) {
+        throw new ForbiddenException('You do not have access to the target company.');
+      }
+    }
+    for (const fk of ['owner_id', 'team_id', 'company_id', 'contact_id']) {
       if (body[fk] !== undefined) {
         fields.push(`${fk} = ?`);
         params.push(body[fk] ? Number(body[fk]) : null);

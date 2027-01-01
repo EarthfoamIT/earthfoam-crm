@@ -517,6 +517,54 @@ export class CompaniesService {
     return enriched;
   }
 
+  async listOptions(user: CrmAuthUser, division?: number | null) {
+    const vis = buildCompanyVisibilityWhere(user, 'c', division);
+    return this.db.query<any[]>(
+      `SELECT c.id, c.name, c.country, c.region, c.customer_type
+       FROM crm_companies c
+       WHERE ${vis.sql}
+       ORDER BY c.name ASC
+       LIMIT 5000`,
+      vis.params,
+    );
+  }
+
+  private async assertUniqueEmailDomains(
+    rawDomains: string | null | undefined,
+    erpCompanyId: number,
+    excludeCompanyId?: number,
+  ) {
+    const targetDomains = splitCsv(rawDomains).map((d) => d.toLowerCase());
+    if (targetDomains.length === 0) return;
+
+    const params: any[] = [erpCompanyId];
+    let excludeSql = '';
+    if (excludeCompanyId) {
+      excludeSql = 'AND id <> ?';
+      params.push(excludeCompanyId);
+    }
+
+    const existing = await this.db.query<any[]>(
+      `SELECT id, name, email_domains
+       FROM crm_companies
+       WHERE deleted_at IS NULL AND erp_company_id = ? ${excludeSql}
+         AND email_domains IS NOT NULL AND TRIM(email_domains) <> ''`,
+      params,
+    );
+
+    const targetSet = new Set(targetDomains);
+    for (const row of existing || []) {
+      for (const dom of splitCsv(row.email_domains)) {
+        const lower = dom.toLowerCase();
+        if (targetSet.has(lower)) {
+          throw new BadRequestException(
+            `Domain "${lower}" is already assigned to "${row.name}".`,
+          );
+        }
+      }
+    }
+  }
+
   async create(user: CrmAuthUser, body: any) {
     const name = String(body?.name || '').trim();
     if (!name) throw new BadRequestException('Company name is required.');
@@ -533,6 +581,7 @@ export class CompaniesService {
         `Public or internal domains cannot be used as company domains: ${blocked.join(', ')}`,
       );
     }
+    await this.assertUniqueEmailDomains(emailDomains, erpCompanyId);
 
     const visibility = body?.visibility || 'TEAM';
     if (
@@ -657,7 +706,7 @@ export class CompaniesService {
   }
 
   async update(user: CrmAuthUser, id: number, body: any) {
-    await this.getOne(user, id);
+    const detail = await this.getOne(user, id);
 
     const fields: string[] = [];
     const params: any[] = [];
@@ -690,6 +739,11 @@ export class CompaniesService {
       if (blocked.length > 0) {
         throw new BadRequestException(`Blocked domain(s): ${blocked.join(', ')}`);
       }
+      await this.assertUniqueEmailDomains(
+        valid,
+        Number(detail?.company?.erp_company_id ?? user.erp_company_id ?? 3),
+        id,
+      );
       fields.push('email_domains = ?');
       params.push(valid || null);
     }

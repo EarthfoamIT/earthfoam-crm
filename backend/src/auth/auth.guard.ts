@@ -11,6 +11,7 @@ import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import jwt from 'jsonwebtoken';
 import { DbService } from '../db/db.service';
+import { getRequiredJwtSecret } from '../common/jwt.util';
 import {
   AccessLevel,
   CrmAuthUser,
@@ -49,7 +50,7 @@ export class JwtAuthGuard implements CanActivate {
 
     let payload: any;
     try {
-      payload = jwt.verify(token, this.config.get<string>('JWT_SECRET', 'dev_secret'));
+      payload = jwt.verify(token, getRequiredJwtSecret(this.config));
     } catch {
       throw new UnauthorizedException('Invalid or expired token.');
     }

@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
-import { CurrentUser, JwtAuthGuard } from '../auth/auth.guard';
+import { CurrentUser, JwtAuthGuard, Roles, RolesGuard } from '../auth/auth.guard';
 import { CrmAuthUser } from '../common/visibility.util';
 import { MailSyncService } from './mail-sync.service';
 
@@ -12,6 +12,13 @@ export class MailSyncController {
   @Get('me')
   getMine(@CurrentUser() user: CrmAuthUser) {
     return this.mailSync.getMyAccounts(user.id);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('SUPER_ADMIN', 'DIVISION_ADMIN', 'MANAGER')
+  @Get('team-status')
+  getTeamStatus(@CurrentUser() user: CrmAuthUser) {
+    return this.mailSync.getTeamSyncStatus(user);
   }
 
   @UseGuards(JwtAuthGuard)
