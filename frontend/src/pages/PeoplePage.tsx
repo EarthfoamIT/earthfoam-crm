@@ -696,9 +696,9 @@ export const PeoplePage: React.FC = () => {
                 </span>
               </div>
               <div className="space-y-1">
-                {dupContacts.map((m) => (
+                {dupContacts.map((m, idx) => (
                   <div
-                    key={m.id}
+                    key={m.id ?? `restricted-${idx}`}
                     className="flex items-center justify-between gap-2 bg-white/70 rounded px-2 py-1"
                   >
                     <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
@@ -713,13 +713,15 @@ export const PeoplePage: React.FC = () => {
                         }
                       />
                       <strong className="text-ink">{m.full_name}</strong>
-                      <span className="text-[11px] opacity-85">
-                        {[m.company_name || 'No company', m.email, m.country]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </span>
+                      {!m.restricted ? (
+                        <span className="text-[11px] opacity-85">
+                          {[m.company_name || 'No company', m.email, m.country]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      ) : null}
                     </div>
-                    {m.company_id ? (
+                    {!m.restricted && m.company_id ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -730,6 +732,8 @@ export const PeoplePage: React.FC = () => {
                       >
                         Open Company
                       </button>
+                    ) : m.restricted ? (
+                      <span className="text-[10px] text-muted shrink-0">Another team</span>
                     ) : null}
                   </div>
                 ))}

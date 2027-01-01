@@ -136,13 +136,25 @@ export class ContactsService {
           : null
         : (user.erp_company_id ?? 3);
 
+    const vis = buildCompanyVisibilityWhere(user, 'c', divFilter);
+    const standaloneVisSql =
+      user.role === 'SUPER_ADMIN'
+        ? '1=1'
+        : user.role === 'REP'
+          ? `ct.erp_company_id = ${Number(user.erp_company_id ?? 3)} AND ct.owner_id = ${Number(user.id)}`
+          : `ct.erp_company_id = ${Number(user.erp_company_id ?? 3)}`;
+
     const rows = await this.db.query<any[]>(
       `SELECT ct.id, ct.full_name, ct.email, ct.title, ct.company_id, ct.country,
-              c.name AS company_name
+              c.name AS company_name,
+              CASE
+                WHEN ct.company_id IS NOT NULL THEN (${vis.sql})
+                ELSE (${standaloneVisSql})
+              END AS is_visible
        FROM crm_contacts ct
        LEFT JOIN crm_companies c ON c.id = ct.company_id AND c.deleted_at IS NULL
        WHERE ct.deleted_at IS NULL ${divFilter ? 'AND ct.erp_company_id = ?' : ''}`,
-      divFilter ? [divFilter] : [],
+      divFilter ? [...vis.params, divFilter] : vis.params,
     );
 
     const normInput = cleanName.replace(/[^a-z0-9]/g, '');
@@ -150,20 +162,38 @@ export class ContactsService {
     const matches: any[] = [];
 
     for (const r of rows || []) {
+      const isVisible = Number(r.is_visible) === 1;
       const rowEmail = String(r.email || '').trim().toLowerCase();
       if (cleanEmail && rowEmail && rowEmail === cleanEmail) {
-        matches.push({
-          id: Number(r.id),
-          full_name: r.full_name,
-          email: r.email,
-          title: r.title,
-          company_id: r.company_id ? Number(r.company_id) : null,
-          company_name: r.company_name || null,
-          country: r.country || null,
-          similarity: 100,
-          confidence: 'HIGH',
-          match_reason: 'Exact email match',
-        });
+        matches.push(
+          isVisible
+            ? {
+                id: Number(r.id),
+                full_name: r.full_name,
+                email: r.email,
+                title: r.title,
+                company_id: r.company_id ? Number(r.company_id) : null,
+                company_name: r.company_name || null,
+                country: r.country || null,
+                similarity: 100,
+                confidence: 'HIGH',
+                match_reason: 'Exact email match',
+                restricted: false,
+              }
+            : {
+                id: null,
+                full_name: 'Existing contact (another team)',
+                email: null,
+                title: null,
+                company_id: null,
+                company_name: null,
+                country: null,
+                similarity: 100,
+                confidence: 'HIGH',
+                match_reason: 'Exact email match',
+                restricted: true,
+              },
+        );
         continue;
       }
 
@@ -198,18 +228,36 @@ export class ContactsService {
 
       const similarity = Math.max(levScore, substrScore, wordScore);
       if (similarity >= 70) {
-        matches.push({
-          id: Number(r.id),
-          full_name: r.full_name,
-          email: r.email,
-          title: r.title,
-          company_id: r.company_id ? Number(r.company_id) : null,
-          company_name: r.company_name || null,
-          country: r.country || null,
-          similarity,
-          confidence: similarity >= 90 ? 'HIGH' : similarity >= 80 ? 'MEDIUM' : 'LOW',
-          match_reason: 'Similar name',
-        });
+        const confidence = similarity >= 90 ? 'HIGH' : similarity >= 80 ? 'MEDIUM' : 'LOW';
+        matches.push(
+          isVisible
+            ? {
+                id: Number(r.id),
+                full_name: r.full_name,
+                email: r.email,
+                title: r.title,
+                company_id: r.company_id ? Number(r.company_id) : null,
+                company_name: r.company_name || null,
+                country: r.country || null,
+                similarity,
+                confidence,
+                match_reason: 'Similar name',
+                restricted: false,
+              }
+            : {
+                id: null,
+                full_name: 'Existing contact (another team)',
+                email: null,
+                title: null,
+                company_id: null,
+                company_name: null,
+                country: null,
+                similarity,
+                confidence,
+                match_reason: 'Similar name',
+                restricted: true,
+              },
+        );
       }
     }
 
@@ -367,7 +415,10 @@ export class ContactsService {
         : current.company_id
           ? Number(current.company_id)
           : null;
-    if (body.email !== undefined || body.company_id !== undefined) {
+    const prevEmail = String(current.email || '').trim().toLowerCase();
+    const nextEmailNorm = String(nextEmail || '').trim().toLowerCase();
+    const prevCompanyId = current.company_id ? Number(current.company_id) : null;
+    if (nextEmailNorm && (nextEmailNorm !== prevEmail || nextCompanyId !== prevCompanyId)) {
       await this.assertUniqueContactEmailAcrossCompanies(nextEmail, nextCompanyId, id);
     }
 

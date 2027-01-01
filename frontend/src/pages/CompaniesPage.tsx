@@ -1782,9 +1782,9 @@ export const CompaniesPage: React.FC = () => {
                     </span>
                   </div>
                   <div className="space-y-1">
-                    {dupMatches.map((m) => (
+                    {dupMatches.map((m, idx) => (
                       <div
-                        key={m.id}
+                        key={m.id ?? `restricted-${idx}`}
                         className="flex items-center justify-between gap-2 bg-white/70 rounded px-2 py-1"
                       >
                         <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
@@ -1799,23 +1799,29 @@ export const CompaniesPage: React.FC = () => {
                             }
                           />
                           <strong className="text-ink">{m.name}</strong>
-                          <span className="text-[11px] opacity-85">
-                            {[m.country, m.customer_type, m.email_domains]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </span>
+                          {!m.restricted ? (
+                            <span className="text-[11px] opacity-85">
+                              {[m.country, m.customer_type, m.email_domains]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                          ) : null}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCreateOpen(false);
-                            setSelectedId(m.id);
-                            setDrawerTab('overview');
-                          }}
-                          className="underline font-bold shrink-0 text-[11px]"
-                        >
-                          Open Existing
-                        </button>
+                        {!m.restricted && m.id ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCreateOpen(false);
+                              setSelectedId(m.id);
+                              setDrawerTab('overview');
+                            }}
+                            className="underline font-bold shrink-0 text-[11px]"
+                          >
+                            Open Existing
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-muted shrink-0">Another team</span>
+                        )}
                       </div>
                     ))}
                   </div>

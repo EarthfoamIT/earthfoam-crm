@@ -1048,11 +1048,13 @@ export class CompaniesService {
           : null
         : (user.erp_company_id ?? 3);
 
+    const vis = buildCompanyVisibilityWhere(user, 'c', divFilter);
     const rows = await this.db.query<any[]>(
-      `SELECT id, name, normalized_name, country, customer_type, email_domains, erp_customer_code
-       FROM crm_companies
-       WHERE deleted_at IS NULL ${divFilter ? 'AND erp_company_id = ?' : ''}`,
-      divFilter ? [divFilter] : [],
+      `SELECT c.id, c.name, c.normalized_name, c.country, c.customer_type, c.email_domains, c.erp_customer_code,
+              CASE WHEN (${vis.sql}) THEN 1 ELSE 0 END AS is_visible
+       FROM crm_companies c
+       WHERE c.deleted_at IS NULL ${divFilter ? 'AND c.erp_company_id = ?' : ''}`,
+      divFilter ? [...vis.params, divFilter] : vis.params,
     );
 
     const stopWords = new Set(['ltd', 'limited', 'inc', 'llc', 'gmbh', 'pvt', 'co', 'corp', 'the']);
@@ -1095,16 +1097,32 @@ export class CompaniesService {
 
       const similarity = Math.max(levScore, substrScore, tokenScore);
       if (similarity >= 65) {
-        matches.push({
-          id: Number(r.id),
-          name: r.name,
-          country: r.country,
-          customer_type: r.customer_type,
-          email_domains: r.email_domains,
-          erp_customer_code: r.erp_customer_code,
-          similarity,
-          confidence: similarity >= 85 ? 'HIGH' : similarity >= 75 ? 'MEDIUM' : 'LOW',
-        });
+        const confidence = similarity >= 85 ? 'HIGH' : similarity >= 75 ? 'MEDIUM' : 'LOW';
+        if (Number(r.is_visible) === 1) {
+          matches.push({
+            id: Number(r.id),
+            name: r.name,
+            country: r.country,
+            customer_type: r.customer_type,
+            email_domains: r.email_domains,
+            erp_customer_code: r.erp_customer_code,
+            similarity,
+            confidence,
+            restricted: false,
+          });
+        } else {
+          matches.push({
+            id: null,
+            name: 'Existing company (another team)',
+            country: null,
+            customer_type: null,
+            email_domains: null,
+            erp_customer_code: null,
+            similarity,
+            confidence,
+            restricted: true,
+          });
+        }
       }
     }
 
