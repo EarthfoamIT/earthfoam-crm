@@ -35,6 +35,7 @@ interface DashboardAiBriefResponse {
   generated_at: string | null;
   model: string | null;
   metrics: {
+    silent_threshold_days?: number;
     unanswered_count?: number;
     silent_accounts_count?: number;
     overdue_tasks_count?: number;
@@ -261,12 +262,14 @@ export const DashboardAiBrief: React.FC<{ division: number | null }> = ({ divisi
           <button
             type="button"
             onClick={() => setDrilldown('silent')}
-            title="Click to view silent key accounts (45+ days)"
+            title="Click to view silent Current & Sample customers"
             className="cursor-pointer hover:opacity-85 transition-opacity"
           >
             <StatusChip
               tone={Number(metrics.silent_accounts_count) > 0 ? 'warning' : 'neutral'}
-              label={`${Number(metrics.silent_accounts_count || 0)} Silent Key Accounts`}
+              label={`${Number(metrics.silent_accounts_count || 0)} Silent Customers (${
+                metrics.silent_threshold_days || (isAdmin ? 45 : 30)
+              }d+)`}
             />
           </button>
         </div>
@@ -374,7 +377,7 @@ export const DashboardAiBrief: React.FC<{ division: number | null }> = ({ divisi
           drilldown === 'unanswered'
             ? 'Unanswered Customer Emails'
             : drilldown === 'silent'
-              ? 'Silent Key Accounts'
+              ? `Silent Customers (${metrics?.silent_threshold_days || (isAdmin ? 45 : 30)}d+)`
               : drilldown === 'tasks'
                 ? 'Overdue & Due-Soon Tasks'
                 : 'Likely Wins (≥ 70%)'
@@ -383,7 +386,7 @@ export const DashboardAiBrief: React.FC<{ division: number | null }> = ({ divisi
           drilldown === 'unanswered'
             ? 'Latest inbound customer email still awaiting a reply — click any row to open emails'
             : drilldown === 'silent'
-              ? 'Current or Sample accounts with no recent email or activity — click to open company'
+              ? 'Top 20 longest-silent Current or Sample customers with no recent email or activity'
               : drilldown === 'tasks'
                 ? 'Click any row to open Follow-Ups'
                 : 'High-confidence open opportunities — click to open Pipeline'
@@ -439,7 +442,7 @@ export const DashboardAiBrief: React.FC<{ division: number | null }> = ({ divisi
           <div className="space-y-2 max-h-[60vh] overflow-y-auto">
             {(metrics?.silent_accounts || []).length === 0 ? (
               <div className="py-6 text-center text-xs text-muted">
-                No silent key accounts flagged.
+                No silent customers flagged.
               </div>
             ) : (
               (metrics?.silent_accounts || []).map((item) => (

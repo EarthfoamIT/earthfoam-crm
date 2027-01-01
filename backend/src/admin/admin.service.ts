@@ -1150,6 +1150,7 @@ export class AdminService {
       oppSnapRows,
       unansweredEmails,
       silentAccounts,
+      silentCountRows,
       overdueTasks,
       priorityDeals,
     ] = await Promise.all([
@@ -1212,7 +1213,24 @@ export class AdminService {
            AND c.customer_type IN ('CURRENT', 'SAMPLE')
          HAVING days_silent >= ${silentDays}
          ORDER BY (c.customer_type = 'CURRENT') DESC, days_silent DESC
-         LIMIT 8`,
+         LIMIT 20`,
+        repCompParams,
+      ),
+      this.db.query<any[]>(
+        `SELECT COUNT(*) AS cnt FROM (
+           SELECT
+             DATEDIFF(NOW(), COALESCE(
+               NULLIF(GREATEST(
+                 COALESCE((SELECT MAX(e.sent_at) FROM crm_emails e WHERE e.company_id = c.id AND ${emailPrivacySql(user, 'e')}), '1970-01-01 00:00:00'),
+                 COALESCE((SELECT MAX(a.created_at) FROM crm_activities a WHERE a.company_id = c.id), '1970-01-01 00:00:00')
+               ), '1970-01-01 00:00:00'),
+               c.created_at
+             )) AS days_silent
+           FROM crm_companies c
+           WHERE ${repCompSql}
+             AND c.customer_type IN ('CURRENT', 'SAMPLE')
+           HAVING days_silent >= ${silentDays}
+         ) s`,
         repCompParams,
       ),
       this.db.query<any[]>(
@@ -1279,7 +1297,7 @@ export class AdminService {
       won_30d_usd: Number(oppSnap.won_30d_usd || 0),
       lost_30d_count: Number(oppSnap.lost_30d_count || 0),
       unanswered_count: (unansweredEmails || []).length,
-      silent_accounts_count: (silentAccounts || []).length,
+      silent_accounts_count: Number(silentCountRows?.[0]?.cnt ?? (silentAccounts || []).length),
       overdue_tasks_count: overdueCount,
       due_soon_tasks_count: (overdueTasks || []).length,
       closing_soon_count: closingSoonCount,
