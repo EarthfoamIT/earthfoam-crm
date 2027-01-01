@@ -14,6 +14,22 @@ export class ContactsController {
     return this.contacts.list(user, query);
   }
 
+  @RequirePermission('people', 'VIEW')
+  @Get('check-duplicate')
+  checkDuplicate(
+    @CurrentUser() user: CrmAuthUser,
+    @Query('name') name?: string,
+    @Query('email') email?: string,
+    @Query('division') division?: string,
+  ) {
+    return this.contacts.checkDuplicate(
+      user,
+      name || '',
+      email || '',
+      division ? Number(division) : undefined,
+    );
+  }
+
   @RequirePermission('people', 'EDIT')
   @Post()
   create(@CurrentUser() user: CrmAuthUser, @Body() body: any) {

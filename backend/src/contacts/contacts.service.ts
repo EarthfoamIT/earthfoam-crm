@@ -2,6 +2,22 @@ import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/com
 import { DbService } from '../db/db.service';
 import { CrmAuthUser, buildCompanyVisibilityWhere, splitCsv } from '../common/visibility.util';
 
+function levenshteinDist(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = tmp;
+    }
+  }
+  return dp[n];
+}
+
 @Injectable()
 export class ContactsService {
   constructor(private readonly db: DbService) {}
@@ -103,6 +119,103 @@ export class ContactsService {
     }));
   }
 
+  async checkDuplicate(
+    user: CrmAuthUser,
+    rawName: string,
+    rawEmail: string,
+    divisionInput?: number,
+  ) {
+    const cleanName = String(rawName || '').trim().toLowerCase();
+    const cleanEmail = String(rawEmail || '').trim().toLowerCase();
+    if (cleanName.length < 3 && cleanEmail.length < 4) return [];
+
+    const divFilter =
+      user.role === 'SUPER_ADMIN'
+        ? divisionInput === 3 || divisionInput === 7
+          ? divisionInput
+          : null
+        : (user.erp_company_id ?? 3);
+
+    const rows = await this.db.query<any[]>(
+      `SELECT ct.id, ct.full_name, ct.email, ct.title, ct.company_id, ct.country,
+              c.name AS company_name
+       FROM crm_contacts ct
+       LEFT JOIN crm_companies c ON c.id = ct.company_id AND c.deleted_at IS NULL
+       WHERE ct.deleted_at IS NULL ${divFilter ? 'AND ct.erp_company_id = ?' : ''}`,
+      divFilter ? [divFilter] : [],
+    );
+
+    const normInput = cleanName.replace(/[^a-z0-9]/g, '');
+    const inputWords = cleanName.split(/\s+/).filter((w) => w.length >= 2);
+    const matches: any[] = [];
+
+    for (const r of rows || []) {
+      const rowEmail = String(r.email || '').trim().toLowerCase();
+      if (cleanEmail && rowEmail && rowEmail === cleanEmail) {
+        matches.push({
+          id: Number(r.id),
+          full_name: r.full_name,
+          email: r.email,
+          title: r.title,
+          company_id: r.company_id ? Number(r.company_id) : null,
+          company_name: r.company_name || null,
+          country: r.country || null,
+          similarity: 100,
+          confidence: 'HIGH',
+          match_reason: 'Exact email match',
+        });
+        continue;
+      }
+
+      if (normInput.length < 3) continue;
+      const rowName = String(r.full_name || '').trim().toLowerCase();
+      const targetNorm = rowName.replace(/[^a-z0-9]/g, '');
+      if (!targetNorm) continue;
+
+      const maxLen = Math.max(normInput.length, targetNorm.length);
+      const levScore = Math.round((1 - levenshteinDist(normInput, targetNorm) / maxLen) * 100);
+
+      let substrScore = 0;
+      if (
+        normInput.length >= 4 &&
+        (targetNorm.includes(normInput) || normInput.includes(targetNorm))
+      ) {
+        substrScore = Math.min(
+          94,
+          Math.round(78 + (Math.min(normInput.length, targetNorm.length) / maxLen) * 16),
+        );
+      }
+
+      let wordScore = 0;
+      if (inputWords.length > 0) {
+        const targetWords = new Set(rowName.split(/\s+/).filter((w) => w.length >= 2));
+        const shared = inputWords.filter((w) => targetWords.has(w)).length;
+        const union = new Set([...inputWords, ...targetWords]).size;
+        if (shared > 0 && union > 0) {
+          wordScore = Math.round((shared / union) * 90);
+        }
+      }
+
+      const similarity = Math.max(levScore, substrScore, wordScore);
+      if (similarity >= 70) {
+        matches.push({
+          id: Number(r.id),
+          full_name: r.full_name,
+          email: r.email,
+          title: r.title,
+          company_id: r.company_id ? Number(r.company_id) : null,
+          company_name: r.company_name || null,
+          country: r.country || null,
+          similarity,
+          confidence: similarity >= 90 ? 'HIGH' : similarity >= 80 ? 'MEDIUM' : 'LOW',
+          match_reason: 'Similar name',
+        });
+      }
+    }
+
+    return matches.sort((a, b) => b.similarity - a.similarity).slice(0, 6);
+  }
+
   async create(user: CrmAuthUser, body: any) {
     const fullName = String(body?.full_name || '').trim();
     if (!fullName) throw new BadRequestException('Full name is required.');
@@ -167,7 +280,7 @@ export class ContactsService {
 
   private async assertUniqueContactEmailAcrossCompanies(
     email: string | null | undefined,
-    companyId: number | null,
+    _companyId: number | null,
     excludeContactId?: number,
   ) {
     const cleanEmail = String(email || '').trim().toLowerCase();
@@ -179,24 +292,19 @@ export class ContactsService {
       params.push(excludeContactId);
     }
     const rows = await this.db.query<any[]>(
-      `SELECT ct.id, ct.company_id, c.name AS company_name
+      `SELECT ct.id, ct.company_id
        FROM crm_contacts ct
-       LEFT JOIN crm_companies c ON c.id = ct.company_id
        WHERE ct.deleted_at IS NULL AND LOWER(TRIM(ct.email)) = ? ${excludeSql}
        LIMIT 1`,
       params,
     );
     const conflict = rows?.[0];
     if (!conflict) return;
-    const sameCompany =
-      companyId != null && conflict.company_id != null && Number(conflict.company_id) === Number(companyId);
-    if (!sameCompany) {
-      throw new BadRequestException(
-        conflict.company_name
-          ? `Email "${cleanEmail}" is already registered under "${conflict.company_name}".`
-          : `Email "${cleanEmail}" is already registered to another contact.`,
-      );
-    }
+    throw new BadRequestException(
+      conflict.company_id == null
+        ? `Email "${cleanEmail}" is already registered as an unattached lead. Edit that contact to attach it to a company.`
+        : `Email "${cleanEmail}" is already registered in the CRM.`,
+    );
   }
 
   private async assertContactAccess(user: CrmAuthUser, contactId: number) {

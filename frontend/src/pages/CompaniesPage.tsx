@@ -1771,30 +1771,54 @@ export const CompaniesPage: React.FC = () => {
                 className="w-full h-8 rounded-lg border border-border px-2.5"
               />
               {dupMatches.length > 0 ? (
-                <div className="mt-1.5 p-2 rounded-lg bg-[#FEF3C7] border border-[#F59E0B] text-[#92400E] space-y-1">
-                  <div className="font-bold flex items-center gap-1">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    Possible duplicate company found:
+                <div className="mt-1.5 p-2.5 rounded-lg bg-[#FFFBEB] border border-[#F59E0B] text-[#92400E] space-y-1.5">
+                  <div className="font-bold flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      Similar companies found ({dupMatches.length})
+                    </span>
+                    <span className="text-[10px] font-normal opacity-80">
+                      Reference only — you can still add if distinct
+                    </span>
                   </div>
-                  {dupMatches.map((m) => (
-                    <div key={m.id} className="flex items-center justify-between gap-2">
-                      <span>
-                        <strong>{m.name}</strong> ({m.similarity}% match
-                        {m.country ? ` · ${m.country}` : ''} · {m.customer_type})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCreateOpen(false);
-                          setSelectedId(m.id);
-                          setDrawerTab('overview');
-                        }}
-                        className="underline font-bold shrink-0"
+                  <div className="space-y-1">
+                    {dupMatches.map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex items-center justify-between gap-2 bg-white/70 rounded px-2 py-1"
                       >
-                        Open Existing
-                      </button>
-                    </div>
-                  ))}
+                        <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                          <StatusChip
+                            label={`${m.similarity}% match`}
+                            tone={
+                              m.similarity >= 85
+                                ? 'danger'
+                                : m.similarity >= 75
+                                  ? 'warning'
+                                  : 'neutral'
+                            }
+                          />
+                          <strong className="text-ink">{m.name}</strong>
+                          <span className="text-[11px] opacity-85">
+                            {[m.country, m.customer_type, m.email_domains]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCreateOpen(false);
+                            setSelectedId(m.id);
+                            setDrawerTab('overview');
+                          }}
+                          className="underline font-bold shrink-0 text-[11px]"
+                        >
+                          Open Existing
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ) : null}
             </div>

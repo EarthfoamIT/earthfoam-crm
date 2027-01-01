@@ -558,7 +558,7 @@ export class CompaniesService {
         const lower = dom.toLowerCase();
         if (targetSet.has(lower)) {
           throw new BadRequestException(
-            `Domain "${lower}" is already assigned to "${row.name}".`,
+            `Domain "${lower}" is already assigned to another company in the CRM.`,
           );
         }
       }
@@ -662,6 +662,29 @@ export class CompaniesService {
         : body?.primary_contact?.full_name
           ? [{ ...body.primary_contact, role_tag: 'PRIMARY' }]
           : [];
+
+      const incomingEmails = Array.from(
+        new Set(
+          incomingContacts
+            .filter((pc) => String(pc?.full_name || '').trim())
+            .map((pc) => (pc?.email ? String(pc.email).trim().toLowerCase() : ''))
+            .filter(Boolean),
+        ),
+      );
+      if (incomingEmails.length > 0) {
+        const [dupEmailRows] = await conn.query<any[]>(
+          `SELECT LOWER(TRIM(email)) AS email
+           FROM crm_contacts
+           WHERE deleted_at IS NULL AND LOWER(TRIM(email)) IN (${incomingEmails.map(() => '?').join(',')})
+           LIMIT 1`,
+          incomingEmails,
+        );
+        if (dupEmailRows?.[0]) {
+          throw new BadRequestException(
+            `Email "${dupEmailRows[0].email}" is already registered in the CRM. If it belongs to an existing unattached lead, edit that contact to attach it to this company.`,
+          );
+        }
+      }
 
       for (let i = 0; i < incomingContacts.length; i++) {
         const pc = incomingContacts[i];
@@ -1018,17 +1041,28 @@ export class CompaniesService {
     const normInput = normalizeCompanyName(name);
     if (!normInput || normInput.length < 3) return [];
 
-    const erpCompanyId =
+    const divFilter =
       user.role === 'SUPER_ADMIN'
-        ? Number(divisionInput || 3)
+        ? divisionInput === 3 || divisionInput === 7
+          ? divisionInput
+          : null
         : (user.erp_company_id ?? 3);
 
     const rows = await this.db.query<any[]>(
-      `SELECT id, name, normalized_name, country, customer_type, erp_customer_code
+      `SELECT id, name, normalized_name, country, customer_type, email_domains, erp_customer_code
        FROM crm_companies
-       WHERE deleted_at IS NULL AND erp_company_id = ?`,
-      [erpCompanyId],
+       WHERE deleted_at IS NULL ${divFilter ? 'AND erp_company_id = ?' : ''}`,
+      divFilter ? [divFilter] : [],
     );
+
+    const stopWords = new Set(['ltd', 'limited', 'inc', 'llc', 'gmbh', 'pvt', 'co', 'corp', 'the']);
+    const tokenize = (s: string) =>
+      String(s || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 2 && !stopWords.has(w));
+    const inputTokens = tokenize(name);
 
     const matches: any[] = [];
     for (const r of rows) {
@@ -1036,20 +1070,45 @@ export class CompaniesService {
       if (!targetNorm) continue;
       const maxLen = Math.max(normInput.length, targetNorm.length);
       const dist = levenshtein(normInput, targetNorm);
-      const similarity = Math.round((1 - dist / maxLen) * 100);
-      if (similarity >= 90) {
+      const levScore = Math.round((1 - dist / maxLen) * 100);
+
+      let substrScore = 0;
+      if (
+        normInput.length >= 4 &&
+        (targetNorm.includes(normInput) || normInput.includes(targetNorm))
+      ) {
+        substrScore = Math.min(
+          95,
+          Math.round(78 + (Math.min(normInput.length, targetNorm.length) / maxLen) * 18),
+        );
+      }
+
+      let tokenScore = 0;
+      if (inputTokens.length > 0) {
+        const targetTokens = new Set(tokenize(r.name));
+        const shared = inputTokens.filter((t) => targetTokens.has(t)).length;
+        const unionSize = new Set([...inputTokens, ...targetTokens]).size;
+        if (shared > 0 && unionSize > 0) {
+          tokenScore = Math.round((shared / unionSize) * 90);
+        }
+      }
+
+      const similarity = Math.max(levScore, substrScore, tokenScore);
+      if (similarity >= 65) {
         matches.push({
           id: Number(r.id),
           name: r.name,
           country: r.country,
           customer_type: r.customer_type,
+          email_domains: r.email_domains,
           erp_customer_code: r.erp_customer_code,
           similarity,
+          confidence: similarity >= 85 ? 'HIGH' : similarity >= 75 ? 'MEDIUM' : 'LOW',
         });
       }
     }
 
-    return matches.sort((a, b) => b.similarity - a.similarity).slice(0, 5);
+    return matches.sort((a, b) => b.similarity - a.similarity).slice(0, 6);
   }
 
   async getImportTemplate(): Promise<Buffer> {

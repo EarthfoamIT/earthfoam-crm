@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { ColumnDef, ColumnFiltersState } from '@tanstack/react-table';
-import { ArrowUpRight, Plus, Trash2, UserCheck, UserPlus } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Plus, Trash2, UserCheck, UserPlus } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { canAccess } from '@/lib/permissions';
@@ -76,6 +76,27 @@ export const PeoplePage: React.FC = () => {
     lead_source: 'Exhibition',
     notes: '',
   });
+  const [dupContacts, setDupContacts] = useState<any[]>([]);
+
+  useEffect(() => {
+    const nameTrim = form.full_name.trim();
+    const emailTrim = form.email.trim();
+    if (!addMode || (nameTrim.length < 3 && emailTrim.length < 4)) {
+      setDupContacts([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      const p = new URLSearchParams();
+      if (nameTrim) p.set('name', nameTrim);
+      if (emailTrim) p.set('email', emailTrim);
+      if (division) p.set('division', String(division));
+      api
+        .get(`/contacts/check-duplicate?${p.toString()}`)
+        .then((res) => setDupContacts(res.data || []))
+        .catch(() => setDupContacts([]));
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [addMode, form.full_name, form.email, division]);
 
   const { data: countries = [] } = useQuery({
     queryKey: ['countries'],
@@ -663,6 +684,58 @@ export const PeoplePage: React.FC = () => {
               />
             </div>
           </div>
+          {dupContacts.length > 0 ? (
+            <div className="p-2.5 rounded-lg bg-[#FFFBEB] border border-[#F59E0B] text-[#92400E] space-y-1.5">
+              <div className="font-bold flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  Similar contacts already in CRM ({dupContacts.length})
+                </span>
+                <span className="text-[10px] font-normal opacity-80">
+                  Reference only — same name at another company is allowed
+                </span>
+              </div>
+              <div className="space-y-1">
+                {dupContacts.map((m) => (
+                  <div
+                    key={m.id}
+                    className="flex items-center justify-between gap-2 bg-white/70 rounded px-2 py-1"
+                  >
+                    <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                      <StatusChip
+                        label={`${m.similarity}% match`}
+                        tone={
+                          m.similarity >= 90
+                            ? 'danger'
+                            : m.similarity >= 80
+                              ? 'warning'
+                              : 'neutral'
+                        }
+                      />
+                      <strong className="text-ink">{m.full_name}</strong>
+                      <span className="text-[11px] opacity-85">
+                        {[m.company_name || 'No company', m.email, m.country]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    </div>
+                    {m.company_id ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddMode(null);
+                          navigate(`/companies?open=${m.company_id}`);
+                        }}
+                        className="underline font-bold shrink-0 text-[11px]"
+                      >
+                        Open Company
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </form>
       </Modal>
     </div>
