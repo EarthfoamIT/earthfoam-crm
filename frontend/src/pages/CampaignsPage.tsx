@@ -6,6 +6,7 @@ import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { canAccess } from '@/lib/permissions';
 import { Button, Card, Modal, MultiSearchSelect, RichTextEditor, SlideOverDrawer, StatusChip } from '@/components/ui';
+import { sanitizeHtml } from '@/lib/sanitizeHtml';
 import { GreetingCardStudio } from '@/components/GreetingCardStudio';
 import { GreetingTextChat } from '@/components/GreetingTextChat';
 
@@ -69,11 +70,11 @@ export const CampaignsPage: React.FC = () => {
   const [copiedBody, setCopiedBody] = useState(false);
 
   const htmlToPlainText = (html: string) => {
-    const tmp = document.createElement('div');
-    tmp.innerHTML = String(html || '')
+    const safe = sanitizeHtml(html)
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<\/p>/gi, '\n\n');
-    return (tmp.textContent || tmp.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
+    const doc = new DOMParser().parseFromString(safe, 'text/html');
+    return (doc.body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
   };
 
   const handleCopySubject = async () => {
@@ -793,7 +794,9 @@ export const CampaignsPage: React.FC = () => {
               <div
                 className="text-xs text-ink"
                 dangerouslySetInnerHTML={{
-                  __html: sigHtml || user?.signature_html || `<strong>${user?.full_name}</strong>`,
+                  __html: sanitizeHtml(
+                    sigHtml || user?.signature_html || `<strong>${user?.full_name || ''}</strong>`,
+                  ),
                 }}
               />
             </div>
@@ -976,7 +979,7 @@ export const CampaignsPage: React.FC = () => {
           <RichTextEditor value={sigHtml} onChange={setSigHtml} minHeight={140} />
           <div className="p-2.5 rounded-lg bg-surface-subtle border border-border-subtle">
             <div className="font-bold text-muted mb-1">Preview:</div>
-            <div dangerouslySetInnerHTML={{ __html: sigHtml || '<em>No signature</em>' }} />
+            <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(sigHtml) || '<em>No signature</em>' }} />
           </div>
         </div>
       </Modal>

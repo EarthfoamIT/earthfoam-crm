@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { google } from 'googleapis';
 import jwt from 'jsonwebtoken';
 import { encryptSecret } from '../common/crypto.util';
+import { sanitizeRichHtml } from '../common/html.util';
 import { getRequiredJwtSecret } from '../common/jwt.util';
 import { parseUserPermissions } from '../common/visibility.util';
 import { DbService } from '../db/db.service';
@@ -106,8 +107,9 @@ export class AuthService implements OnModuleInit {
   }
 
   async updateSignature(userId: number, signatureHtml: string) {
+    const clean = sanitizeRichHtml(signatureHtml);
     await this.db.execute(`UPDATE crm_users SET signature_html = ? WHERE id = ?`, [
-      signatureHtml || null,
+      clean || null,
       userId,
     ]);
     return { ok: true };

@@ -10,6 +10,7 @@ import {
   Palette,
 } from 'lucide-react';
 import { colors } from '@/theme/tokens';
+import { sanitizeHtml } from '@/lib/sanitizeHtml';
 
 interface MergeTag {
   label: string;
@@ -36,8 +37,9 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
-    if (el.innerHTML !== (value || '')) {
-      el.innerHTML = value || '';
+    const safe = sanitizeHtml(value || '');
+    if (el.innerHTML !== safe) {
+      el.innerHTML = safe;
     }
   }, [value]);
 
@@ -45,14 +47,16 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     editorRef.current?.focus();
     document.execCommand(cmd, false, arg);
     if (editorRef.current) {
-      onChange(editorRef.current.innerHTML);
+      onChange(sanitizeHtml(editorRef.current.innerHTML));
     }
   };
 
   const insertLink = () => {
-    const url = window.prompt('Enter URL (https://...)');
-    if (!url) return;
-    exec('createLink', url);
+    const raw = window.prompt('Enter URL (https://...)');
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (!/^(https?:\/\/|mailto:)/i.test(trimmed)) return;
+    exec('createLink', trimmed);
   };
 
   const insertToken = (token: string) => {

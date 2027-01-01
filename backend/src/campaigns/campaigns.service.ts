@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import ExcelJS from 'exceljs';
 import { DbService } from '../db/db.service';
+import { sanitizeRichHtml } from '../common/html.util';
 import { CrmAuthUser, buildCompanyVisibilityWhere, splitCsv } from '../common/visibility.util';
 
 @Injectable()
@@ -128,20 +129,24 @@ export class CampaignsService {
     return Buffer.from(arrayBuffer);
   }
 
-  getTemplates(user: CrmAuthUser) {
-    if (user.role === 'SUPER_ADMIN') {
-      return this.db.query(`SELECT * FROM crm_email_templates ORDER BY id DESC`);
-    }
-    return this.db.query(
-      `SELECT * FROM crm_email_templates WHERE erp_company_id IS NULL OR erp_company_id = ? ORDER BY id DESC`,
-      [user.erp_company_id ?? 3],
-    );
+  async getTemplates(user: CrmAuthUser) {
+    const rows =
+      user.role === 'SUPER_ADMIN'
+        ? await this.db.query<any[]>(`SELECT * FROM crm_email_templates ORDER BY id DESC`)
+        : await this.db.query<any[]>(
+            `SELECT * FROM crm_email_templates WHERE erp_company_id IS NULL OR erp_company_id = ? ORDER BY id DESC`,
+            [user.erp_company_id ?? 3],
+          );
+    return (rows || []).map((r) => ({
+      ...r,
+      body_html: sanitizeRichHtml(r.body_html),
+    }));
   }
 
   async createTemplate(user: CrmAuthUser, body: any) {
     const name = String(body?.name || '').trim();
     const subject = String(body?.subject || '').trim();
-    const bodyHtml = String(body?.body_html || '').trim();
+    const bodyHtml = sanitizeRichHtml(body?.body_html);
     if (!name || !subject || !bodyHtml) {
       throw new BadRequestException('Template name, subject, and body are required.');
     }
@@ -204,7 +209,7 @@ export class CampaignsService {
   async sendCampaign(user: CrmAuthUser, body: any) {
     const name = String(body?.name || body?.subject || 'CRM Campaign').trim();
     const subject = String(body?.subject || '').trim();
-    const bodyHtml = String(body?.body_html || '').trim();
+    const bodyHtml = sanitizeRichHtml(body?.body_html);
     if (!subject || !bodyHtml) {
       throw new BadRequestException('Subject and email body are required.');
     }

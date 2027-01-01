@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { ColumnDef } from '@tanstack/react-table';
 import { Copy, Edit3, Eye, Mail, Plus, RefreshCw, Trash2, Unplug, UserPlus, Users } from 'lucide-react';
 import api from '@/lib/api';
+import { sanitizeHtml } from '@/lib/sanitizeHtml';
 import { useAuth } from '@/context/AuthContext';
 import {
   ACCESS_PRESETS,
@@ -801,7 +802,7 @@ export const SettingsPage: React.FC = () => {
             </div>
             <div className="p-3 rounded-xl bg-surface-subtle border border-border-subtle">
               <div className="text-muted font-semibold mb-1.5">Live Email Preview:</div>
-              <div dangerouslySetInnerHTML={{ __html: signature || '<em>No signature set</em>' }} />
+              <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(signature) || '<em>No signature set</em>' }} />
             </div>
           </div>
         </div>
