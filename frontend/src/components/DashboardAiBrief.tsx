@@ -162,158 +162,134 @@ export const DashboardAiBrief: React.FC<{ division: number | null }> = ({ divisi
   };
 
   return (
-    <div className="space-y-3">
-      {/* Always-visible $0 Needs Attention Today Row */}
-      <Card bodyClassName="p-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs font-extrabold text-ink">
-              {isAdmin ? 'Team Attention Today' : 'Your Attention Today'}
-            </span>
-            {isLoading && !metrics ? (
-              <div className="flex items-center gap-2">
-                <Skeleton className="h-6 w-32 rounded-full" />
-                <Skeleton className="h-6 w-32 rounded-full" />
-                <Skeleton className="h-6 w-28 rounded-full" />
-              </div>
-            ) : metrics ? (
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => setDrilldown('unanswered')}
-                  title="Click to view unanswered customer emails (>48h)"
-                  className="cursor-pointer hover:opacity-85 transition-opacity"
-                >
-                  <StatusChip
-                    tone={Number(metrics.unanswered_count) > 0 ? 'danger' : 'neutral'}
-                    label={`${Number(metrics.unanswered_count || 0)} Unanswered Emails`}
-                  />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDrilldown('tasks')}
-                  title="Click to view overdue follow-up tasks"
-                  className="cursor-pointer hover:opacity-85 transition-opacity"
-                >
-                  <StatusChip
-                    tone={Number(metrics.overdue_tasks_count) > 0 ? 'danger' : 'neutral'}
-                    label={`${Number(metrics.overdue_tasks_count || 0)} Overdue Follow-Ups`}
-                  />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDrilldown('silent')}
-                  title="Click to view silent key accounts (45+ days)"
-                  className="cursor-pointer hover:opacity-85 transition-opacity"
-                >
-                  <StatusChip
-                    tone={Number(metrics.silent_accounts_count) > 0 ? 'warning' : 'neutral'}
-                    label={`${Number(metrics.silent_accounts_count || 0)} Silent Key Accounts`}
-                  />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDrilldown('likely')}
-                  title="Click to view high-confidence deals (≥ 70%)"
-                  className="cursor-pointer hover:opacity-85 transition-opacity"
-                >
-                  <StatusChip
-                    tone="success"
-                    label={`${Number(metrics.likely_count || 0)} Likely Wins ($${Number(
-                      metrics.likely_usd || 0,
-                    ).toLocaleString()})`}
-                  />
-                </button>
-              </div>
-            ) : null}
+    <Card bodyClassName="p-3 space-y-2.5">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="h-8 w-8 rounded-xl bg-brand-bg text-brand-text flex items-center justify-center shrink-0">
+            <Sparkles className="w-4 h-4" />
           </div>
-          <span className="text-[11px] text-muted">Click any item to inspect</span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-xs font-extrabold text-ink">
+                {isAdmin ? 'Team Attention & AI Brief' : 'Your Attention & AI Plan'}
+              </h2>
+              {data?.generated_at && (
+                <span className="text-[11px] text-muted">
+                  Updated {formatTime(data.generated_at)}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-muted truncate">
+              {isAdmin
+                ? 'Live team alerts plus optional AI executive summary'
+                : 'Your urgent follow-ups plus optional AI daily plan'}
+            </p>
+          </div>
         </div>
-      </Card>
 
-      <Card bodyClassName="p-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-8 w-8 rounded-xl bg-brand-bg text-brand-text flex items-center justify-center shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-xs font-extrabold text-ink">
-                  {isAdmin ? 'AI Executive Brief' : 'AI Daily Action Plan'}
-                </h2>
-                {data?.generated_at && (
-                  <span className="text-[11px] text-muted">
-                    Updated {formatTime(data.generated_at)}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-muted truncate">
-                {isAdmin
-                  ? 'Pipeline health, likely wins, at-risk accounts & unanswered inquiries'
-                  : 'Your top follow-ups, unanswered customers & deals to focus on today'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {!brief ? (
+        <div className="flex items-center gap-1.5 shrink-0">
+          {!brief ? (
+            <Button
+              size="sm"
+              variant="primary"
+              loading={generateMutation.isPending}
+              disabled={isLoading}
+              onClick={() => generateMutation.mutate(false)}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Generate Brief
+            </Button>
+          ) : (
+            <>
               <Button
                 size="sm"
-                variant="primary"
+                variant="outlined"
                 loading={generateMutation.isPending}
-                disabled={isLoading}
-                onClick={() => generateMutation.mutate(false)}
+                onClick={() => generateMutation.mutate(true)}
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                Generate Brief
+                <RefreshCw className="w-3.5 h-3.5" />
+                Refresh
               </Button>
-            ) : (
-              <>
-                <Button
-                  size="sm"
-                  variant="outlined"
-                  loading={generateMutation.isPending}
-                  onClick={() => generateMutation.mutate(true)}
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Refresh
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setCollapsed((v) => !v)}
-                >
-                  {collapsed ? 'Show' : 'Hide'}
-                  {collapsed ? (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  )}
-                </Button>
-              </>
-            )}
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setCollapsed((v) => !v)}
+              >
+                {collapsed ? 'Show' : 'Hide'}
+                {collapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                )}
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Always-visible $0 Attention Chips */}
+      {isLoading && !metrics ? (
+        <div className="flex items-center gap-2">
+          <Skeleton className="h-6 w-32 rounded-full" />
+          <Skeleton className="h-6 w-32 rounded-full" />
+          <Skeleton className="h-6 w-28 rounded-full" />
+        </div>
+      ) : metrics ? (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setDrilldown('unanswered')}
+            title="Click to view unanswered customer emails (>48h)"
+            className="cursor-pointer hover:opacity-85 transition-opacity"
+          >
+            <StatusChip
+              tone={Number(metrics.unanswered_count) > 0 ? 'danger' : 'neutral'}
+              label={`${Number(metrics.unanswered_count || 0)} Unanswered Emails`}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => setDrilldown('tasks')}
+            title="Click to view overdue follow-up tasks"
+            className="cursor-pointer hover:opacity-85 transition-opacity"
+          >
+            <StatusChip
+              tone={Number(metrics.overdue_tasks_count) > 0 ? 'danger' : 'neutral'}
+              label={`${Number(metrics.overdue_tasks_count || 0)} Overdue Follow-Ups`}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => setDrilldown('silent')}
+            title="Click to view silent key accounts (45+ days)"
+            className="cursor-pointer hover:opacity-85 transition-opacity"
+          >
+            <StatusChip
+              tone={Number(metrics.silent_accounts_count) > 0 ? 'warning' : 'neutral'}
+              label={`${Number(metrics.silent_accounts_count || 0)} Silent Key Accounts`}
+            />
+          </button>
+        </div>
+      ) : null}
+
+      {errorMsg && (
+        <div className="rounded-lg bg-[#FEE2E2] text-[#991B1B] px-3 py-2 text-xs">
+          {errorMsg}
+        </div>
+      )}
+
+      {generateMutation.isPending && !brief && (
+        <div className="space-y-2 pt-1">
+          <Skeleton className="h-10 w-full rounded-xl" />
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <Skeleton className="h-28 w-full rounded-xl" />
+            <Skeleton className="h-28 w-full rounded-xl" />
           </div>
         </div>
+      )}
 
-        {errorMsg && (
-          <div className="mt-2.5 rounded-lg bg-[#FEE2E2] text-[#991B1B] px-3 py-2 text-xs">
-            {errorMsg}
-          </div>
-        )}
-
-        {generateMutation.isPending && !brief && (
-          <div className="mt-3 space-y-2">
-            <Skeleton className="h-10 w-full rounded-xl" />
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              <Skeleton className="h-28 w-full rounded-xl" />
-              <Skeleton className="h-28 w-full rounded-xl" />
-            </div>
-          </div>
-        )}
-
-        {brief && !collapsed && (
-          <div className="mt-3 space-y-3">
+      {brief && !collapsed && (
+        <div className="space-y-3 pt-1">
 
           <div className="rounded-xl bg-brand-bg/50 border border-brand-text/15 px-3 py-2 text-xs font-semibold text-ink">
             {brief.headline}
@@ -603,6 +579,5 @@ export const DashboardAiBrief: React.FC<{ division: number | null }> = ({ divisi
         )}
       </Modal>
     </Card>
-    </div>
   );
 };

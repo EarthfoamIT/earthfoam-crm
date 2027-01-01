@@ -563,7 +563,7 @@ export const DashboardPage: React.FC = () => {
                         if (nonGlobal.length > 0) p.set('country', nonGlobal.join(','));
                         if (ev.title) p.set('event', ev.title);
                         if (ev.suggested_subject) p.set('subject', ev.suggested_subject);
-                        navigate(`/greetings?${p.toString()}`);
+                        navigate(`/campaigns?${p.toString()}`);
                       }}
                       className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-brand-soft text-brand-text text-[11px] font-semibold hover:opacity-90"
                       title="Prepare Greeting Email"

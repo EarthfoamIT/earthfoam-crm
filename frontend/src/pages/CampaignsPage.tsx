@@ -9,7 +9,6 @@ import { Button, Card, Modal, MultiSearchSelect, RichTextEditor, SlideOverDrawer
 import { sanitizeHtml } from '@/lib/sanitizeHtml';
 import { GreetingCardStudio } from '@/components/GreetingCardStudio';
 import { GreetingTextChat } from '@/components/GreetingTextChat';
-import { BccBatchPanel } from '@/components/BccBatchPanel';
 
 export const CampaignsPage: React.FC = () => {
   const { division, user } = useAuth();
@@ -803,41 +802,19 @@ export const CampaignsPage: React.FC = () => {
             </div>
 
             {canFullCampaigns ? (
-              <div className="space-y-2.5">
-                {checkedRecipients.length > 50 ? (
-                  <div className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle space-y-1.5">
-                    <div className="text-xs font-bold text-ink">
-                      Batched BCC Copy ({checkedRecipients.length} recipients)
-                    </div>
-                    <BccBatchPanel
-                      emails={checkedRecipients.map((r: any) => r.email)}
-                      batchSize={50}
-                      onCopied={() => setCopiedBcc(true)}
-                    />
-                  </div>
-                ) : null}
-
-                <div className="flex items-center gap-2 flex-wrap">
-                  <StatusChip label={`Subject ${copiedSubject ? '✓' : '○'}`} tone={copiedSubject ? 'success' : 'neutral'} />
-                  <StatusChip label={`Body ${copiedBody ? '✓' : '○'}`} tone={copiedBody ? 'success' : 'neutral'} />
-                  <StatusChip label={`BCC ${copiedBcc ? '✓' : '○'}`} tone={copiedBcc ? 'success' : 'neutral'} />
-                  <StatusChip label={`Files ${attachments.length > 0 ? '✓' : '○'}`} tone={attachments.length > 0 ? 'success' : 'neutral'} />
-                </div>
-
-                <div className="flex items-center gap-2 flex-wrap">
-                  <Button
-                    variant="primary"
-                    loading={sending}
-                    disabled={!subject.trim() || !(preview?.eligibleCount > 0)}
-                    onClick={() => setConfirmLogOpen(true)}
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    Log Manual BCC Send ({preview?.eligibleCount || 0})
-                  </Button>
-                  <span className="text-[11px] text-muted">
-                    Records this campaign in CRM history after you send via your own mailbox BCC.
-                  </span>
-                </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button
+                  variant="primary"
+                  loading={sending}
+                  disabled={!subject.trim() || !(preview?.eligibleCount > 0)}
+                  onClick={() => setConfirmLogOpen(true)}
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Log Manual BCC Send ({preview?.eligibleCount || 0})
+                </Button>
+                <span className="text-[11px] text-muted">
+                  Records this campaign in CRM history after you send via your own mailbox BCC.
+                </span>
               </div>
             ) : (
               <StatusChip label="Bulk campaign logging requires Full Access" tone="neutral" />

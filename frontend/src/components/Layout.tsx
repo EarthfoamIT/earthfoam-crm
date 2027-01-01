@@ -5,7 +5,6 @@ import {
   Building2,
   CalendarDays,
   CheckSquare,
-  Gift,
   Inbox,
   Kanban,
   LayoutDashboard,
@@ -48,7 +47,6 @@ const NAV_GROUPS: Array<{
     items: [
       { to: '/prospecting', label: 'AI Prospecting', icon: Sparkles, module: 'companies' },
       { to: '/emails', label: 'Customer Emails', icon: Inbox, module: 'companies' },
-      { to: '/greetings', label: 'Greetings', icon: Gift, module: 'campaigns' },
       { to: '/campaigns', label: 'Campaigns', icon: Mail, module: 'campaigns' },
       { to: '/events', label: 'Events & Holidays', icon: CalendarDays },
     ],

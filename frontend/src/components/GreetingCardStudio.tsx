@@ -22,7 +22,6 @@ interface GreetingCardStudioProps {
   country?: string;
   onAttachFile?: (file: File) => void;
   embedded?: boolean;
-  initialTab?: 'studio' | 'gallery';
 }
 
 interface QuotaInfo {
@@ -247,9 +246,8 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   eventTitle,
   country,
   onAttachFile,
-  initialTab = 'studio',
 }) => {
-  const [studioTab, setStudioTab] = useState<'studio' | 'gallery'>(initialTab);
+  const [studioTab, setStudioTab] = useState<'studio' | 'gallery'>('studio');
   const [occasion, setOccasion] = useState(eventTitle || '');
   const [style, setStyle] = useState<CardStyle>('cultural');
   const [aspectRatio, setAspectRatio] = useState<CardAspect>('1:1');

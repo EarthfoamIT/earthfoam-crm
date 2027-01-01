@@ -5,7 +5,6 @@ export const ALLOWED_HELP_ROUTES = new Set([
   '/opportunities',
   '/prospecting',
   '/emails',
-  '/greetings',
   '/campaigns',
   '/events',
   '/tasks',
@@ -29,8 +28,11 @@ EARTHFOAM CRM — OFFICIAL USER WORKFLOWS & SCREEN ROUTES
    - Keyboard shortcuts: ArrowUp/ArrowDown or J/K to switch threads, E to expand/collapse all messages, Esc to go back on mobile.
    - Click any PDF or image attachment chip to preview it inline.
 
-3. Generate Holiday Greeting Photo / Card & Seasonal Greetings -> Route: /greetings (also in /campaigns)
-   - Open "Greetings" from the left sidebar for the guided seasonal workflow: pick an occasion, browse the $0 Saved Gallery first (or generate a new card — 5/day org cap, 5/day Admins, 2/day Reps), draft & refine greeting text with {{first_name}} and {{company_name}}, copy BCC in batches of 50, and log the manual send.
+3. Generate Holiday Greeting Photo / Card (AI Greeting Card Studio) -> Route: /campaigns
+   - Open "Email Lists & Campaigns" -> go to Tab 2 "Compose & AI Tools" -> click "Generate Greeting Card".
+   - Pick an occasion (or choose from Events), optionally click "Pitch 3 Concepts", toggle English or Local+EN, or upload a sample reference image to adapt to Earthfoam's style.
+   - Chat to refine the image, browse the "Saved Gallery" tab, then Copy or Download the PNG.
+   - Note: Image generation has an org-wide cap of 5 images/day (5/day Admins, 2/day Reps).
 
 4. Generate Holiday Greeting Text & Copy BCC Email List -> Route: /campaigns
    - Tab 1 "Audience & BCC": Filter by Region (cascades to Countries), Country, Customer Type (Current/Sample/Potential), or Contact Role. Uncheck any companies/contacts you want to skip, then copy the BCC list (, or ;) into your own mailbox.

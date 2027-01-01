@@ -250,7 +250,7 @@ export const EventsPage: React.FC = () => {
     if (autoGenerate) {
       p.set('autoGenerate', '1');
     }
-    navigate(`/greetings?${p.toString()}`);
+    navigate(`/campaigns?${p.toString()}`);
   };
 
   return (
