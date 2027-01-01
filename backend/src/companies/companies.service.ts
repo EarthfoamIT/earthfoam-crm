@@ -446,6 +446,22 @@ export class CompaniesService {
     if (query.onlyAttachments === 'true') {
       clauses.push('e.has_attachments = 1');
     }
+    if (query.onlyUnanswered === 'true') {
+      clauses.push(`EXISTS (
+        SELECT 1 FROM crm_emails e_last
+        WHERE e_last.company_id = e.company_id
+          AND e_last.thread_key = e.thread_key
+          AND ${emailPrivacySql(user, 'e_last')}
+          AND e_last.direction = 'INBOUND'
+          AND NOT EXISTS (
+            SELECT 1 FROM crm_emails e_newer
+            WHERE e_newer.company_id = e.company_id
+              AND e_newer.thread_key = e.thread_key
+              AND ${emailPrivacySql(user, 'e_newer')}
+              AND (e_newer.sent_at > e_last.sent_at OR (e_newer.sent_at = e_last.sent_at AND e_newer.id > e_last.id))
+          )
+      )`);
+    }
     if (query.search) {
       const q = `%${query.search.trim()}%`;
       clauses.push(

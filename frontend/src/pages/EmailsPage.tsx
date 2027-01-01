@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowUpRight,
+  Clock,
   Eye,
   EyeOff,
   Inbox,
@@ -63,11 +64,12 @@ export const EmailsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [companyId, setCompanyId] = useState<string>(() => searchParams.get('companyId') || '');
-  const [repId, setRepId] = useState<string>('');
+  const [repId, setRepId] = useState<string>(() => searchParams.get('repId') || '');
   const [search, setSearch] = useState(() => searchParams.get('q') || '');
   const [debouncedSearch, setDebouncedSearch] = useState(() => searchParams.get('q') || '');
   const [onlyPinned, setOnlyPinned] = useState(false);
   const [onlyAttachments, setOnlyAttachments] = useState(false);
+  const [onlyUnanswered, setOnlyUnanswered] = useState(() => searchParams.get('unanswered') === '1');
   const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
   const [selectedThreadKeys, setSelectedThreadKeys] = useState<Record<string, boolean>>({});
   const [topicFilter, setTopicFilter] = useState<string>('ALL');
@@ -85,8 +87,12 @@ export const EmailsPage: React.FC = () => {
   useEffect(() => {
     const cid = searchParams.get('companyId');
     const q = searchParams.get('q');
+    const rid = searchParams.get('repId');
+    const unans = searchParams.get('unanswered');
     if (cid !== null) setCompanyId(cid);
     if (q !== null) setSearch(q);
+    if (rid !== null) setRepId(rid);
+    if (unans !== null) setOnlyUnanswered(unans === '1');
   }, [searchParams]);
 
   const { data: companies = [] } = useQuery({
@@ -115,6 +121,7 @@ export const EmailsPage: React.FC = () => {
       debouncedSearch,
       onlyPinned,
       onlyAttachments,
+      onlyUnanswered,
     ],
     initialPageParam: 0,
     queryFn: async ({ pageParam = 0 }) => {
@@ -129,6 +136,7 @@ export const EmailsPage: React.FC = () => {
       if (debouncedSearch) p.set('search', debouncedSearch);
       if (onlyPinned) p.set('onlyPinned', 'true');
       if (onlyAttachments) p.set('onlyAttachments', 'true');
+      if (onlyUnanswered) p.set('onlyUnanswered', 'true');
       return (await api.get(`/companies/emails?${p.toString()}`)).data;
     },
     getNextPageParam: (lastPage: any) => (lastPage?.hasMore ? lastPage.nextOffset : undefined),
@@ -217,6 +225,9 @@ export const EmailsPage: React.FC = () => {
 
   const visibleThreads = useMemo(() => {
     return threads.filter((t) => {
+      if (onlyUnanswered && !t.needsReply) {
+        return false;
+      }
       if (topicFilter !== 'ALL' && !t.topics.some((tp) => tp.label === topicFilter)) {
         return false;
       }
@@ -225,7 +236,7 @@ export const EmailsPage: React.FC = () => {
       }
       return true;
     });
-  }, [threads, topicFilter, contactFilter]);
+  }, [threads, onlyUnanswered, topicFilter, contactFilter]);
 
   useEffect(() => {
     setSelectedThreadKeys({});
@@ -395,6 +406,19 @@ export const EmailsPage: React.FC = () => {
               className="w-full bg-transparent text-xs focus:outline-none"
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setOnlyUnanswered((v) => !v)}
+            className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full font-semibold border transition-colors ${
+              onlyUnanswered
+                ? 'bg-[#FEE2E2] border-[#EF4444] text-[#991B1B]'
+                : 'bg-white border-border text-muted hover:text-ink'
+            }`}
+            title="Show only threads where the customer sent the last email (needs reply)"
+          >
+            <Clock className="w-3 h-3" />
+            Unanswered Only
+          </button>
           <button
             type="button"
             onClick={() => setOnlyPinned((v) => !v)}
