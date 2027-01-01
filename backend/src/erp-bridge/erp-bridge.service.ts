@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { signHmacRequest } from '../common/crypto.util';
 import { DbService } from '../db/db.service';
@@ -141,9 +141,23 @@ export class ErpBridgeService {
   }): Promise<{ erpCustomerId: number; erpCustomerCode: string; custSup: string; upgraded: boolean }> {
     try {
       return await this.callErp('POST', '/crm-bridge/promote', payload);
-    } catch (err) {
+    } catch (err: any) {
+      const msg = String(err?.message || '').toLowerCase();
+      const isTimeoutOrGateway =
+        err?.name === 'AbortError' ||
+        msg.includes('timeout') ||
+        msg.includes('aborted') ||
+        msg.includes('504') ||
+        msg.includes('econnaborted');
       const useLocalFallback = this.config.get<string>('ERP_LOCAL_DB_FALLBACK', 'false') === 'true';
-      if (!useLocalFallback) throw err;
+      if (!useLocalFallback || isTimeoutOrGateway) {
+        if (isTimeoutOrGateway) {
+          throw new BadRequestException(
+            'ERP promotion timed out — please refresh and check if the ERP customer was already created before retrying.',
+          );
+        }
+        throw err;
+      }
 
       const targetCustSup = payload.targetType === 'SAMPLE' ? 'Z' : 'C';
       if (payload.erpCustomerId) {

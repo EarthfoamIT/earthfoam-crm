@@ -92,6 +92,7 @@ function cleanEmailBodyForAi(raw: string, maxChars = 2200): string {
 @Injectable()
 export class CompaniesService {
   private aiResearchTableReady = false;
+  private readonly promotingIds = new Set<number>();
 
   constructor(
     private readonly db: DbService,
@@ -807,48 +808,99 @@ export class CompaniesService {
     return { ok: true, id };
   }
 
+  private async filterAvailableEmailDomains(
+    rawDomains: string | null | undefined,
+    excludeCompanyIds: number[] = [],
+  ): Promise<string> {
+    const { valid } = sanitizeEmailDomains(rawDomains);
+    const targetDomains = splitCsv(valid).map((d) => d.toLowerCase());
+    if (targetDomains.length === 0) return '';
+
+    const cleanExcludes = excludeCompanyIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    const excludeSql =
+      cleanExcludes.length > 0 ? `AND id NOT IN (${cleanExcludes.map(() => '?').join(',')})` : '';
+
+    const existing = await this.db.query<any[]>(
+      `SELECT email_domains
+       FROM crm_companies
+       WHERE deleted_at IS NULL ${excludeSql}
+         AND email_domains IS NOT NULL AND TRIM(email_domains) <> ''`,
+      cleanExcludes,
+    );
+
+    const taken = new Set<string>();
+    for (const row of existing || []) {
+      for (const dom of splitCsv(row.email_domains)) {
+        taken.add(dom.toLowerCase());
+      }
+    }
+    return targetDomains.filter((d) => !taken.has(d)).join(',');
+  }
+
+  private async isContactEmailTaken(email?: string | null): Promise<boolean> {
+    const clean = String(email || '').trim().toLowerCase();
+    if (!clean) return false;
+    const rows = await this.db.query<any[]>(
+      `SELECT id FROM crm_contacts WHERE deleted_at IS NULL AND LOWER(TRIM(email)) = ? LIMIT 1`,
+      [clean],
+    );
+    return Boolean(rows?.[0]);
+  }
+
   async promote(user: CrmAuthUser, id: number, targetType: 'SAMPLE' | 'CURRENT') {
-    const { company, contacts } = await this.getOne(user, id);
     if (!['SAMPLE', 'CURRENT'].includes(targetType)) {
       throw new BadRequestException('Promotion target must be SAMPLE or CURRENT.');
     }
+    if (this.promotingIds.has(id)) {
+      throw new BadRequestException('Promotion is already in progress for this company.');
+    }
 
-    const primaryContact = contacts?.[0];
-    const erpRes = await this.erpBridge.promoteCompany({
-      companyId: Number(company.erp_company_id || 3),
-      targetType,
-      erpCustomerId: company.erp_customer_id ? Number(company.erp_customer_id) : null,
-      name: company.name,
-      address: company.address || undefined,
-      city: company.city || undefined,
-      country: company.country || undefined,
-      region: company.region || undefined,
-      email: primaryContact?.email || undefined,
-      phone: primaryContact?.phone || undefined,
-      createdBy: user.full_name || user.email,
-    });
+    this.promotingIds.add(id);
+    try {
+      const { company, contacts } = await this.getOne(user, id);
+      if (company.customer_type === targetType && company.erp_customer_id) {
+        return this.getOne(user, id);
+      }
 
-    const col = targetType === 'SAMPLE' ? 'promoted_sample_at' : 'promoted_customer_at';
+      const primaryContact = contacts?.[0];
+      const erpRes = await this.erpBridge.promoteCompany({
+        companyId: Number(company.erp_company_id || 3),
+        targetType,
+        erpCustomerId: company.erp_customer_id ? Number(company.erp_customer_id) : null,
+        name: company.name,
+        address: company.address || undefined,
+        city: company.city || undefined,
+        country: company.country || undefined,
+        region: company.region || undefined,
+        email: primaryContact?.email || undefined,
+        phone: primaryContact?.phone || undefined,
+        createdBy: user.full_name || user.email,
+      });
 
-    await this.db.execute(
-      `UPDATE crm_companies
-       SET customer_type = ?, erp_customer_id = ?, erp_customer_code = ?, ${col} = NOW()
-       WHERE id = ?`,
-      [targetType, erpRes.erpCustomerId, erpRes.erpCustomerCode || null, id],
-    );
+      const col = targetType === 'SAMPLE' ? 'promoted_sample_at' : 'promoted_customer_at';
 
-    await this.db.execute(
-      `INSERT INTO crm_activities (company_id, activity_type, subject, body, created_by)
-       VALUES (?, 'PROMOTION', ?, ?, ?)`,
-      [
-        id,
-        `Promoted to ${targetType}`,
-        `ERP Customer #${erpRes.erpCustomerId} (Code: ${erpRes.erpCustomerCode || '—'}, Co. ${company.erp_company_id})`,
-        user.id,
-      ],
-    );
+      await this.db.execute(
+        `UPDATE crm_companies
+         SET customer_type = ?, erp_customer_id = ?, erp_customer_code = ?, ${col} = NOW()
+         WHERE id = ?`,
+        [targetType, erpRes.erpCustomerId, erpRes.erpCustomerCode || null, id],
+      );
 
-    return this.getOne(user, id);
+      await this.db.execute(
+        `INSERT INTO crm_activities (company_id, activity_type, subject, body, created_by)
+         VALUES (?, 'PROMOTION', ?, ?, ?)`,
+        [
+          id,
+          `Promoted to ${targetType}`,
+          `ERP Customer #${erpRes.erpCustomerId} (Code: ${erpRes.erpCustomerCode || '—'}, Co. ${company.erp_company_id})`,
+          user.id,
+        ],
+      );
+
+      return this.getOne(user, id);
+    } finally {
+      this.promotingIds.delete(id);
+    }
   }
 
   async syncFromErp(user: CrmAuthUser, divisionInput?: number) {
@@ -1002,11 +1054,7 @@ export class CompaniesService {
 
         for (let idx = 0; idx < parsedEmails.length; idx++) {
           const em = parsedEmails[idx];
-          const dup = await this.db.query<any[]>(
-            `SELECT id FROM crm_contacts WHERE company_id = ? AND LOWER(email) = ? AND deleted_at IS NULL LIMIT 1`,
-            [companyId, em],
-          );
-          if (dup.length === 0) {
+          if (!(await this.isContactEmailTaken(em))) {
             const compRows = await this.db.query<any[]>(
               `SELECT team_id FROM crm_companies WHERE id = ? LIMIT 1`,
               [companyId],
@@ -1274,9 +1322,10 @@ export class CompaniesService {
     const { company: src } = await this.getOne(user, sourceId);
     const { company: tgt } = await this.getOne(user, targetId);
 
-    const mergedDomains = Array.from(
-      new Set([...splitCsv(tgt.email_domains), ...splitCsv(src.email_domains)]),
-    ).join(',');
+    const mergedDomains = await this.filterAvailableEmailDomains(
+      [...splitCsv(tgt.email_domains), ...splitCsv(src.email_domains)].join(','),
+      [sourceId, targetId],
+    );
 
     return this.db.transaction(async (conn) => {
       await conn.execute(`UPDATE crm_contacts SET company_id = ? WHERE company_id = ?`, [
@@ -1422,6 +1471,7 @@ export class CompaniesService {
         enriched++;
       } else {
         const { valid: domains } = sanitizeEmailDomains(website);
+        const safeDomains = await this.filterAvailableEmailDomains(domains);
         const res = await this.db.execute(
           `INSERT INTO crm_companies
             (erp_company_id, erp_customer_id, name, normalized_name, customer_type, address, city, country, region, subregion,
@@ -1439,7 +1489,7 @@ export class CompaniesService {
             region,
             subregion,
             website,
-            domains || null,
+            safeDomains || null,
             salesPersonId,
             accountHolderId,
             user.id,
@@ -1457,13 +1507,7 @@ export class CompaniesService {
         const phone = cellText(row.getCell(cPhone).value);
         if (!fullName && !email && !phone) continue;
 
-        const dup = email
-          ? await this.db.query<any[]>(
-              `SELECT id FROM crm_contacts WHERE company_id = ? AND LOWER(email) = ? AND deleted_at IS NULL LIMIT 1`,
-              [companyId, email],
-            )
-          : [];
-        if (dup.length > 0) continue;
+        if (email && (await this.isContactEmailTaken(email))) continue;
 
         await this.db.execute(
           `INSERT INTO crm_contacts
@@ -1619,14 +1663,17 @@ export class CompaniesService {
     }
 
     if (email || phone) {
-      const dupCt = await this.db.query<any[]>(
-        `SELECT id FROM crm_contacts
-         WHERE company_id = ? AND deleted_at IS NULL
-           AND ((? IS NOT NULL AND LOWER(email) = ?) OR (? IS NOT NULL AND phone = ?))
-         LIMIT 1`,
-        [crmCompanyId, email, email, phone, phone],
-      );
-      if (!dupCt?.[0]) {
+      const emailTaken = email ? await this.isContactEmailTaken(email) : false;
+      const dupCt =
+        !emailTaken && phone
+          ? await this.db.query<any[]>(
+              `SELECT id FROM crm_contacts
+               WHERE company_id = ? AND deleted_at IS NULL AND phone = ?
+               LIMIT 1`,
+              [crmCompanyId, phone],
+            )
+          : [];
+      if (!emailTaken && !dupCt?.[0]) {
         const compRows = await this.db.query<any[]>(
           `SELECT team_id FROM crm_companies WHERE id = ? LIMIT 1`,
           [crmCompanyId],
