@@ -13,6 +13,7 @@ import { CompaniesPage } from '@/pages/CompaniesPage';
 import { PeoplePage } from '@/pages/PeoplePage';
 import { OpportunitiesPage } from '@/pages/OpportunitiesPage';
 import { CampaignsPage } from '@/pages/CampaignsPage';
+import { GreetingsPage } from '@/pages/GreetingsPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { TasksPage } from '@/pages/TasksPage';
 import { EmailsPage } from '@/pages/EmailsPage';
@@ -149,9 +150,17 @@ export default function App() {
               <Route path="tasks" element={<TasksPage />} />
               <Route path="events" element={<EventsPage />} />
               <Route
+                path="greetings"
+                element={
+                  <ModuleGuard module="campaigns" label="Greetings">
+                    <GreetingsPage />
+                  </ModuleGuard>
+                }
+              />
+              <Route
                 path="campaigns"
                 element={
-                  <ModuleGuard module="campaigns" label="Email Lists & Campaigns">
+                  <ModuleGuard module="campaigns" label="Campaigns">
                     <CampaignsPage />
                   </ModuleGuard>
                 }

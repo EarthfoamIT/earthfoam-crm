@@ -780,7 +780,22 @@ export const CompaniesPage: React.FC = () => {
         }
         headerActions={
           detail?.company ? (
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(() => {
+                const rowMatch = companies.find((c: any) => Number(c.id) === Number(selectedId));
+                const days = rowMatch?.inactive_days;
+                if (days === null || days === undefined) {
+                  return <StatusChip label="No contact yet" tone="neutral" />;
+                }
+                const label =
+                  days === 0
+                    ? 'Last contact: Today'
+                    : days === 1
+                      ? 'Last contact: 1d ago'
+                      : `Last contact: ${days}d ago`;
+                const tone = days >= 45 ? 'warning' : days <= 7 ? 'success' : 'neutral';
+                return <StatusChip label={label} tone={tone} />;
+              })()}
               <StatusChip
                 label={detail.company.customer_type}
                 tone={customerTypeTone(detail.company.customer_type)}

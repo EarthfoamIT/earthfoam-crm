@@ -942,7 +942,68 @@ export class AdminService {
       oppVis.params,
     );
 
-    return { companyStats, oppStats, byCountry, byRegion, byStage, byCloseMonth };
+    let repWorkload: any[] = [];
+    if (user.role === 'SUPER_ADMIN' || user.role === 'DIVISION_ADMIN' || user.role === 'MANAGER') {
+      const repClauses = [`u.is_active = 1`];
+      const repParams: any[] = [];
+      if (user.role === 'SUPER_ADMIN') {
+        if (division) {
+          repClauses.push(`(u.erp_company_id = ? OR u.role = 'SUPER_ADMIN')`);
+          repParams.push(division);
+        }
+      } else if (user.role === 'DIVISION_ADMIN') {
+        repClauses.push(`u.erp_company_id = ?`);
+        repParams.push(Number(user.erp_company_id ?? 3));
+      } else if (user.role === 'MANAGER') {
+        const tids = (user.teamIds || []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+        if (tids.length > 0) {
+          const ph = tids.map(() => '?').join(',');
+          repClauses.push(`(u.id = ? OR EXISTS (SELECT 1 FROM crm_team_members tm WHERE tm.team_id IN (${ph}) AND tm.user_id = u.id))`);
+          repParams.push(user.id, ...tids);
+        } else {
+          repClauses.push(`u.id = ?`);
+          repParams.push(user.id);
+        }
+      }
+
+      repWorkload = await this.db.query<any[]>(
+        `SELECT
+          u.id AS user_id,
+          u.full_name,
+          (SELECT COUNT(*) FROM crm_opportunities o
+           LEFT JOIN crm_companies c ON c.id = o.company_id
+           WHERE ${oppVis.sql} AND o.status = 'OPEN' AND o.owner_id = u.id) AS open_deals,
+          (SELECT COALESCE(SUM(o.amount_usd), 0) FROM crm_opportunities o
+           LEFT JOIN crm_companies c ON c.id = o.company_id
+           WHERE ${oppVis.sql} AND o.status = 'OPEN' AND o.owner_id = u.id) AS open_usd,
+          (SELECT COUNT(*) FROM crm_activities a
+           LEFT JOIN crm_companies c ON c.id = a.company_id
+           WHERE a.activity_type = 'TASK' AND a.completed_at IS NULL
+             AND a.due_at IS NOT NULL AND a.due_at < NOW()
+             AND a.assigned_to = u.id
+             AND (a.company_id IS NULL OR (${compVis.sql}))) AS overdue_tasks,
+          (SELECT COUNT(*) FROM (
+             SELECT e1.company_id, MAX(e1.sent_at) AS max_sent_at
+             FROM crm_emails e1
+             WHERE e1.sent_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) AND ${emailPrivacySql(user, 'e1')}
+             GROUP BY e1.company_id
+           ) latest
+           INNER JOIN crm_emails e ON e.company_id = latest.company_id AND e.sent_at = latest.max_sent_at AND ${emailPrivacySql(user, 'e')}
+           INNER JOIN crm_companies c ON c.id = e.company_id
+           WHERE ${compVis.sql}
+             AND (c.sales_person_id = u.id OR c.account_holder_id = u.id)
+             AND e.direction = 'INBOUND'
+             AND e.sent_at < DATE_SUB(NOW(), INTERVAL 48 HOUR)) AS unanswered_emails
+         FROM crm_users u
+         WHERE ${repClauses.join(' AND ')}
+         HAVING (open_deals > 0 OR overdue_tasks > 0 OR unanswered_emails > 0)
+         ORDER BY (overdue_tasks + unanswered_emails) DESC, open_usd DESC
+         LIMIT 12`,
+        [...oppVis.params, ...oppVis.params, ...compVis.params, ...compVis.params, ...repParams],
+      );
+    }
+
+    return { companyStats, oppStats, byCountry, byRegion, byStage, byCloseMonth, repWorkload };
   }
 
   async getCloseMonthDeals(user: CrmAuthUser, monthKey: string, division?: number | null) {
@@ -1031,12 +1092,13 @@ export class AdminService {
 
     const row = rows?.[0];
     if (!row) {
+      const metrics = await this.collectDashboardBriefMetrics(user, isAdmin, division);
       return {
         cached: false,
         mode,
         generated_at: null,
         model: null,
-        metrics: null,
+        metrics,
         brief: null,
       };
     }

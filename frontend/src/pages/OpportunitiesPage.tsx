@@ -451,17 +451,52 @@ export const OpportunitiesPage: React.FC = () => {
     [],
   );
 
+  const minProbParam = Number(searchParams.get('minProb') || 0);
+  const stageIdParam = Number(searchParams.get('stageId') || 0);
+
+  const visibleOpps = useMemo(() => {
+    return opps.filter((o: any) => {
+      if (minProbParam > 0 && Number(o.win_probability || 0) < minProbParam) return false;
+      if (stageIdParam > 0 && Number(o.stage_id) !== stageIdParam) return false;
+      return true;
+    });
+  }, [opps, minProbParam, stageIdParam]);
+
+  const activeStageName = useMemo(() => {
+    if (!stageIdParam) return '';
+    return stages.find((s: any) => Number(s.id) === stageIdParam)?.stage_name || `Stage #${stageIdParam}`;
+  }, [stages, stageIdParam]);
+
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div>
           <h1 className="text-lg font-extrabold text-ink">Opportunities Pipeline</h1>
-          <p className="text-[11px] text-muted">
+          <p className="text-xs text-muted">
             Drag cards across stages · Click any card or row to edit
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {minProbParam > 0 || stageIdParam > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                const next = new URLSearchParams(searchParams);
+                next.delete('minProb');
+                next.delete('stageId');
+                setSearchParams(next, { replace: true });
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-brand-bg text-brand-text text-xs font-bold hover:opacity-90"
+            >
+              <span>
+                {minProbParam > 0 ? `Win Prob ≥ ${minProbParam}%` : ''}
+                {minProbParam > 0 && stageIdParam > 0 ? ' · ' : ''}
+                {stageIdParam > 0 ? `Stage: ${activeStageName}` : ''}
+              </span>
+              <span aria-hidden="true">×</span>
+            </button>
+          ) : null}
           <div className="flex items-center bg-white border border-border rounded-full p-0.5">
             <button
               onClick={() => setViewMode('kanban')}
@@ -527,7 +562,7 @@ export const OpportunitiesPage: React.FC = () => {
               <KanbanColumn
                 key={st.id}
                 stage={st}
-                opps={opps.filter((o: any) => Number(o.stage_id) === Number(st.id))}
+                opps={visibleOpps.filter((o: any) => Number(o.stage_id) === Number(st.id))}
                 onOpenOpp={openOpportunity}
               />
             ))}
@@ -544,7 +579,7 @@ export const OpportunitiesPage: React.FC = () => {
       ) : (
         <DataTable
           screenKey="opportunities"
-          data={opps}
+          data={visibleOpps}
           columns={columns}
           loading={isLoading}
           onRowClick={openOpportunity}

@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import {
   Building2,
   CalendarDays,
   CheckSquare,
+  Gift,
   Inbox,
   Kanban,
   LayoutDashboard,
@@ -16,6 +18,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { canAccess, type CrmModuleKey } from '@/lib/permissions';
 import { StatusChip } from '@/components/ui';
@@ -45,7 +48,8 @@ const NAV_GROUPS: Array<{
     items: [
       { to: '/prospecting', label: 'AI Prospecting', icon: Sparkles, module: 'companies' },
       { to: '/emails', label: 'Customer Emails', icon: Inbox, module: 'companies' },
-      { to: '/campaigns', label: 'Email Lists & Campaigns', icon: Mail, module: 'campaigns' },
+      { to: '/greetings', label: 'Greetings', icon: Gift, module: 'campaigns' },
+      { to: '/campaigns', label: 'Campaigns', icon: Mail, module: 'campaigns' },
       { to: '/events', label: 'Events & Holidays', icon: CalendarDays },
     ],
   },
@@ -64,6 +68,20 @@ export const Layout: React.FC = () => {
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
+
+  const { data: briefMeta } = useQuery({
+    queryKey: ['dashboard-ai-brief', division, user?.id],
+    enabled: Boolean(user?.id),
+    staleTime: 60_000,
+    queryFn: async () => {
+      const q = division ? `?division=${division}` : '';
+      const res = await api.get(`/dashboard/ai-brief${q}`);
+      return res.data;
+    },
+  });
+
+  const overdueBadge = Number(briefMeta?.metrics?.overdue_tasks_count || 0);
+  const unansweredBadge = Number(briefMeta?.metrics?.unanswered_count || 0);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -107,6 +125,12 @@ export const Layout: React.FC = () => {
               </div>
               {visibleItems.map((item) => {
                 const Icon = item.icon;
+                const badgeCount =
+                  item.to === '/tasks'
+                    ? overdueBadge
+                    : item.to === '/emails'
+                      ? unansweredBadge
+                      : 0;
                 return (
                   <NavLink
                     key={item.to}
@@ -122,7 +146,12 @@ export const Layout: React.FC = () => {
                     }
                   >
                     <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
+                    <span className="truncate flex-1">{item.label}</span>
+                    {badgeCount > 0 ? (
+                      <span className="px-1.5 py-0.5 rounded-full bg-[#FEE2E2] text-[#991B1B] text-[10px] font-extrabold leading-none">
+                        {badgeCount > 99 ? '99+' : badgeCount}
+                      </span>
+                    ) : null}
                   </NavLink>
                 );
               })}

@@ -12,6 +12,13 @@ import { DashboardAiBrief } from '@/components/DashboardAiBrief';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+function formatCompactUsd(amount: number): string {
+  const n = Number(amount || 0);
+  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2).replace(/\.00$/, '')}M`;
+  if (n >= 10_000) return `$${Math.round(n / 1_000)}K`;
+  return `$${Math.round(n).toLocaleString()}`;
+}
+
 function formatCloseMonth(monthKey: string): string {
   if (!monthKey || monthKey === 'NO_DATE') return 'No Close Date';
   const [y, m] = monthKey.split('-');
@@ -59,135 +66,230 @@ export const DashboardPage: React.FC = () => {
   const upcomingEvents: any[] = (eventsData?.events || []).slice(0, 9);
   const cs = data?.companyStats || {};
   const os = data?.oppStats || {};
-  const byCloseMonth: any[] = data?.byCloseMonth || [];
+  const rawCloseMonth: any[] = data?.byCloseMonth || [];
+  const noDateBucket = rawCloseMonth.find((m) => m.month_key === 'NO_DATE') || null;
+  const byCloseMonth = rawCloseMonth.filter((m) => m.month_key !== 'NO_DATE');
   const maxMonthTotal = Math.max(1, ...byCloseMonth.map((m) => Number(m.total_usd || 0)));
+  const byStage: any[] = data?.byStage || [];
+  const maxStageTotal = Math.max(1, ...byStage.map((s) => Number(s.total_usd || 0)));
+  const repWorkload: any[] = data?.repWorkload || [];
+
+  const divisionLabel =
+    division === 7 ? 'Retail Division' : division === 3 ? 'Export Division' : 'All Divisions';
+  const todayLabel = new Date().toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
 
   return (
     <div className="space-y-3">
-      <div>
-        <h1 className="text-lg font-extrabold text-ink">CRM Overview</h1>
-        <p className="text-[11px] text-muted">
-          Customers, prospects, and pipeline health across regions
-        </p>
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div>
+          <h1 className="text-lg font-extrabold text-ink">CRM Overview</h1>
+          <p className="text-xs text-muted">
+            {divisionLabel} · {todayLabel} — Customers, prospects &amp; pipeline health
+          </p>
+        </div>
       </div>
 
-      {/* KPI Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <Card bodyClassName="p-3">
-          <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-xl bg-brand-bg text-brand-text flex items-center justify-center shrink-0">
-              <Building2 className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-semibold text-muted uppercase">Total Accounts</div>
-              {isLoading ? (
-                <div className="space-y-1.5 mt-1">
-                  <Skeleton className="h-5 w-16" />
-                  <Skeleton className="h-2.5 w-36" />
-                </div>
-              ) : (
-                <>
-                  <div className="text-lg font-extrabold text-ink leading-tight">
-                    {Number(cs.total_companies || 0)}
-                  </div>
-                  <div className="text-[10px] text-muted">
-                    {cs.current_count || 0} Current · {cs.sample_count || 0} Sample ·{' '}
-                    {cs.potential_count || 0} Potential
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        </Card>
-
-        <Card bodyClassName="p-3">
-          <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-xl bg-[#E0F2FE] text-[#075985] flex items-center justify-center shrink-0">
-              <TrendingUp className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-semibold text-muted uppercase">Open Opportunities</div>
-              {isLoading ? (
-                <div className="space-y-1.5 mt-1">
-                  <Skeleton className="h-5 w-12" />
-                  <Skeleton className="h-2.5 w-28" />
-                </div>
-              ) : (
-                <>
-                  <div className="text-lg font-extrabold text-ink leading-tight">
-                    {Number(os.open_opps || 0)}
-                  </div>
-                  <div className="text-[10px] text-muted">Active deals in pipeline</div>
-                </>
-              )}
-            </div>
-          </div>
-        </Card>
-
-        <Card bodyClassName="p-3">
-          <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-xl bg-[#DCFCE7] text-[#166534] flex items-center justify-center shrink-0">
-              <DollarSign className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-semibold text-muted uppercase">Pipeline Value (USD)</div>
-              {isLoading ? (
-                <div className="space-y-1.5 mt-1">
-                  <Skeleton className="h-5 w-24" />
-                  <Skeleton className="h-2.5 w-28" />
-                </div>
-              ) : (
-                <>
-                  <div className="text-lg font-extrabold text-ink leading-tight">
-                    ${Number(os.pipeline_usd || 0).toLocaleString()}
-                  </div>
-                  <div className="text-[10px] text-muted">Total open deal value</div>
-                </>
-              )}
-            </div>
-          </div>
-        </Card>
-
-        <Card bodyClassName="p-3">
-          <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-xl bg-[#FEF3C7] text-[#92400E] flex items-center justify-center shrink-0">
-              <CalendarCheck className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-semibold text-muted uppercase">
-                Likely to Win (≥ 70%)
-              </div>
-              {isLoading ? (
-                <div className="space-y-1.5 mt-1">
-                  <Skeleton className="h-5 w-20" />
-                  <Skeleton className="h-2.5 w-32" />
-                </div>
-              ) : (
-                <>
-                  <div className="text-lg font-extrabold text-ink leading-tight">
-                    ${Number(os.likely_usd || 0).toLocaleString()}
-                  </div>
-                  <div className="text-[10px] text-muted">
-                    {Number(os.likely_count || 0)} high-confidence{' '}
-                    {Number(os.likely_count || 0) === 1 ? 'deal' : 'deals'}
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      {/* Role-Aware AI Brief (Admins: Executive Brief | Reps: Daily Action Plan) */}
+      {/* Always-visible Needs Attention Today + Optional AI Brief */}
       <DashboardAiBrief division={division} />
 
-      {/* Interactive Global Map */}
-      <WorldMapCard
-        byCountry={data?.byCountry || []}
-        onSelectCountry={(country) =>
-          navigate(`/companies?country=${encodeURIComponent(country)}`)
-        }
-      />
+      {/* Clickable KPI Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => navigate('/companies')}
+          className="text-left group cursor-pointer"
+        >
+          <Card bodyClassName="p-3 group-hover:border-brand transition-colors">
+            <div className="flex items-center gap-2.5">
+              <div className="h-9 w-9 rounded-xl bg-brand-bg text-brand-text flex items-center justify-center shrink-0">
+                <Building2 className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-semibold text-muted uppercase">Total Accounts</div>
+                {isLoading ? (
+                  <div className="space-y-1.5 mt-1">
+                    <Skeleton className="h-5 w-16" />
+                    <Skeleton className="h-3 w-36" />
+                  </div>
+                ) : (
+                  <>
+                    <div className="text-lg font-extrabold text-ink leading-tight">
+                      {Number(cs.total_companies || 0).toLocaleString()}
+                    </div>
+                    <div className="text-xs text-muted">
+                      {cs.current_count || 0} Cur · {cs.sample_count || 0} Sam ·{' '}
+                      {cs.potential_count || 0} Pot
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </Card>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigate('/opportunities')}
+          className="text-left group cursor-pointer"
+        >
+          <Card bodyClassName="p-3 group-hover:border-brand transition-colors">
+            <div className="flex items-center gap-2.5">
+              <div className="h-9 w-9 rounded-xl bg-[#E0F2FE] text-[#075985] flex items-center justify-center shrink-0">
+                <TrendingUp className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-semibold text-muted uppercase">Open Opportunities</div>
+                {isLoading ? (
+                  <div className="space-y-1.5 mt-1">
+                    <Skeleton className="h-5 w-12" />
+                    <Skeleton className="h-3 w-28" />
+                  </div>
+                ) : (
+                  <>
+                    <div className="text-lg font-extrabold text-ink leading-tight">
+                      {Number(os.open_opps || 0)}
+                    </div>
+                    <div className="text-xs text-muted">Active deals in pipeline</div>
+                  </>
+                )}
+              </div>
+            </div>
+          </Card>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigate('/opportunities')}
+          title={`Exact total: $${Number(os.pipeline_usd || 0).toLocaleString()}`}
+          className="text-left group cursor-pointer"
+        >
+          <Card bodyClassName="p-3 group-hover:border-brand transition-colors">
+            <div className="flex items-center gap-2.5">
+              <div className="h-9 w-9 rounded-xl bg-[#DCFCE7] text-[#166534] flex items-center justify-center shrink-0">
+                <DollarSign className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-semibold text-muted uppercase">Pipeline Value (USD)</div>
+                {isLoading ? (
+                  <div className="space-y-1.5 mt-1">
+                    <Skeleton className="h-5 w-24" />
+                    <Skeleton className="h-3 w-28" />
+                  </div>
+                ) : (
+                  <>
+                    <div className="text-lg font-extrabold text-ink leading-tight">
+                      {formatCompactUsd(Number(os.pipeline_usd || 0))}
+                    </div>
+                    <div className="text-xs text-muted">Total open deal value</div>
+                  </>
+                )}
+              </div>
+            </div>
+          </Card>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigate('/opportunities?minProb=70')}
+          title={`Exact total: $${Number(os.likely_usd || 0).toLocaleString()}`}
+          className="text-left group cursor-pointer"
+        >
+          <Card bodyClassName="p-3 group-hover:border-brand transition-colors">
+            <div className="flex items-center gap-2.5">
+              <div className="h-9 w-9 rounded-xl bg-[#FEF3C7] text-[#92400E] flex items-center justify-center shrink-0">
+                <CalendarCheck className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-semibold text-muted uppercase">
+                  Likely to Win (≥ 70%)
+                </div>
+                {isLoading ? (
+                  <div className="space-y-1.5 mt-1">
+                    <Skeleton className="h-5 w-20" />
+                    <Skeleton className="h-3 w-32" />
+                  </div>
+                ) : (
+                  <>
+                    <div className="text-lg font-extrabold text-ink leading-tight">
+                      {formatCompactUsd(Number(os.likely_usd || 0))}
+                    </div>
+                    <div className="text-xs text-muted">
+                      {Number(os.likely_count || 0)} high-confidence{' '}
+                      {Number(os.likely_count || 0) === 1 ? 'deal' : 'deals'}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </Card>
+        </button>
+      </div>
+
+      {/* Manager / Admin Rep Workload Overview */}
+      {repWorkload.length > 0 ? (
+        <Card
+          title="Rep Workload"
+          subtitle="Open pipeline, overdue follow-ups & unanswered customer emails by rep"
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-border-subtle text-[11px] font-bold uppercase text-muted">
+                  <th className="py-2 pr-3">Rep</th>
+                  <th className="py-2 px-2 text-right">Open Deals</th>
+                  <th className="py-2 px-2 text-right">Pipeline (USD)</th>
+                  <th className="py-2 px-2 text-right">Overdue Tasks</th>
+                  <th className="py-2 pl-2 text-right">Unanswered Emails</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-subtle text-xs">
+                {repWorkload.map((r: any) => (
+                  <tr key={r.user_id} className="hover:bg-surface-subtle">
+                    <td className="py-2 pr-3 font-bold text-ink">{r.full_name}</td>
+                    <td className="py-2 px-2 text-right text-body">{Number(r.open_deals || 0)}</td>
+                    <td
+                      className="py-2 px-2 text-right font-bold text-ink"
+                      title={`$${Number(r.open_usd || 0).toLocaleString()}`}
+                    >
+                      {formatCompactUsd(Number(r.open_usd || 0))}
+                    </td>
+                    <td className="py-2 px-2 text-right">
+                      {Number(r.overdue_tasks || 0) > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => navigate('/tasks')}
+                          className="inline-flex px-2 py-0.5 rounded-full bg-[#FEE2E2] text-[#991B1B] font-bold hover:opacity-85"
+                        >
+                          {r.overdue_tasks}
+                        </button>
+                      ) : (
+                        <span className="text-muted">0</span>
+                      )}
+                    </td>
+                    <td className="py-2 pl-2 text-right">
+                      {Number(r.unanswered_emails || 0) > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => navigate('/emails')}
+                          className="inline-flex px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E] font-bold hover:opacity-85"
+                        >
+                          {r.unanswered_emails}
+                        </button>
+                      ) : (
+                        <span className="text-muted">0</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      ) : null}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         <Card
@@ -224,13 +326,30 @@ export const DashboardPage: React.FC = () => {
                 </div>
               ))}
             </div>
-          ) : byCloseMonth.length === 0 ? (
-            <div className="py-8 text-center text-xs text-muted">
-              <CalendarCheck className="w-6 h-6 mx-auto mb-1.5 text-muted/60" />
-              No open opportunities to forecast yet.
+          ) : byCloseMonth.length === 0 && !noDateBucket ? (
+            <div className="py-8 text-center text-xs text-muted space-y-2">
+              <CalendarCheck className="w-6 h-6 mx-auto text-muted/60" />
+              <div>No open opportunities to forecast yet.</div>
+              <Button variant="outlined" size="sm" onClick={() => navigate('/opportunities')}>
+                View Pipeline
+              </Button>
             </div>
           ) : (
             <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+              {noDateBucket ? (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth(noDateBucket)}
+                  className="w-full p-2.5 rounded-xl bg-[#FFFBEB] hover:bg-[#FEF3C7]/70 border border-[#F59E0B]/40 text-left flex items-center justify-between gap-2 transition-colors"
+                >
+                  <div className="text-xs font-bold text-[#92400E]">
+                    {noDateBucket.deal_count} deal(s) have no close date
+                  </div>
+                  <span className="text-xs font-extrabold text-[#92400E] shrink-0">
+                    Review &amp; fix →
+                  </span>
+                </button>
+              ) : null}
               {byCloseMonth.map((row: any) => {
                 const total = Number(row.total_usd || 0);
                 const likely = Number(row.likely_usd || 0);
@@ -291,7 +410,7 @@ export const DashboardPage: React.FC = () => {
           )}
         </Card>
 
-        <Card title="Pipeline by Stage" subtitle="Open opportunities normalized in USD">
+        <Card title="Pipeline by Stage" subtitle="Click any stage to filter opportunities">
           <div className="space-y-2 max-h-64 overflow-y-auto">
             {isLoading ? (
               Array.from({ length: 5 }).map((_, i) => (
@@ -307,20 +426,39 @@ export const DashboardPage: React.FC = () => {
                 </div>
               ))
             ) : (
-              (data?.byStage || []).map((st: any) => (
-                <div
-                  key={st.stage_id}
-                  className="flex items-center justify-between p-2 rounded-xl bg-surface-subtle border border-border-subtle"
-                >
-                  <div>
-                    <div className="text-xs font-bold text-ink">{st.stage_name}</div>
-                    <div className="text-[11px] text-muted">{st.deal_count} deal(s)</div>
-                  </div>
-                  <div className="text-xs font-extrabold text-ink">
-                    ${Number(st.total_usd || 0).toLocaleString()}
-                  </div>
-                </div>
-              ))
+              byStage.map((st: any) => {
+                const stUsd = Number(st.total_usd || 0);
+                const pct = stUsd > 0 ? Math.max(4, Math.min(100, Math.round((stUsd / maxStageTotal) * 100))) : 0;
+                return (
+                  <button
+                    key={st.stage_id}
+                    type="button"
+                    onClick={() => navigate(`/opportunities?stageId=${st.stage_id}`)}
+                    className="w-full text-left p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle transition-colors space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-bold text-ink truncate">{st.stage_name}</span>
+                        <span className="text-[11px] text-muted shrink-0">
+                          {st.deal_count} deal(s)
+                        </span>
+                      </div>
+                      <span
+                        className="text-xs font-extrabold text-ink shrink-0"
+                        title={`$${stUsd.toLocaleString()}`}
+                      >
+                        {formatCompactUsd(stUsd)}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-white border border-border-subtle overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-brand-solid"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </button>
+                );
+              })
             )}
           </div>
         </Card>
@@ -425,7 +563,7 @@ export const DashboardPage: React.FC = () => {
                         if (nonGlobal.length > 0) p.set('country', nonGlobal.join(','));
                         if (ev.title) p.set('event', ev.title);
                         if (ev.suggested_subject) p.set('subject', ev.suggested_subject);
-                        navigate(`/campaigns?${p.toString()}`);
+                        navigate(`/greetings?${p.toString()}`);
                       }}
                       className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-brand-soft text-brand-text text-[11px] font-semibold hover:opacity-90"
                       title="Prepare Greeting Email"
@@ -441,109 +579,121 @@ export const DashboardPage: React.FC = () => {
         )}
       </Card>
 
-      {/* Moved down: Accounts Breakdown with By Region / By Country toggle */}
-      <Card
-        title={breakdownView === 'region' ? 'Accounts by Region' : 'Accounts by Country'}
-        subtitle={
-          breakdownView === 'region'
-            ? 'Click a region to filter accounts'
-            : 'Click a country to view its accounts'
-        }
-        headerAction={
-          <div className="inline-flex rounded-lg bg-surface-subtle p-0.5 border border-border-subtle">
-            <button
-              type="button"
-              onClick={() => setBreakdownView('region')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                breakdownView === 'region'
-                  ? 'bg-white text-ink shadow-sm'
-                  : 'text-muted hover:text-ink'
-              }`}
-            >
-              By Region
-            </button>
-            <button
-              type="button"
-              onClick={() => setBreakdownView('country')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                breakdownView === 'country'
-                  ? 'bg-white text-ink shadow-sm'
-                  : 'text-muted hover:text-ink'
-              }`}
-            >
-              By Country
-            </button>
-          </div>
-        }
-      >
-        {isLoading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <div
-                key={`sk-region-${i}`}
-                className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2"
-              >
-                <div className="space-y-1.5">
-                  <Skeleton className="h-3.5 w-28" />
-                  <Skeleton className="h-2.5 w-20" />
-                </div>
-                <div className="flex items-center gap-1">
-                  <Skeleton className="h-5 w-12 rounded-full" />
-                  <Skeleton className="h-5 w-12 rounded-full" />
-                </div>
+      {/* Side-by-side Interactive Global Map & Region/Country Breakdown */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+        <div className="lg:col-span-7">
+          <WorldMapCard
+            byCountry={data?.byCountry || []}
+            onSelectCountry={(country) =>
+              navigate(`/companies?country=${encodeURIComponent(country)}`)
+            }
+          />
+        </div>
+        <div className="lg:col-span-5">
+          <Card
+            title={breakdownView === 'region' ? 'Accounts by Region' : 'Accounts by Country'}
+            subtitle={
+              breakdownView === 'region'
+                ? 'Click a region to filter accounts'
+                : 'Click a country to view its accounts'
+            }
+            headerAction={
+              <div className="inline-flex rounded-lg bg-surface-subtle p-0.5 border border-border-subtle">
+                <button
+                  type="button"
+                  onClick={() => setBreakdownView('region')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                    breakdownView === 'region'
+                      ? 'bg-white text-ink shadow-sm'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  By Region
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBreakdownView('country')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                    breakdownView === 'country'
+                      ? 'bg-white text-ink shadow-sm'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  By Country
+                </button>
               </div>
-            ))}
-          </div>
-        ) : breakdownView === 'region' ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-            {(data?.byRegion || []).map((row: any) => (
-              <button
-                key={row.region}
-                onClick={() => navigate(`/companies?region=${encodeURIComponent(row.region)}`)}
-                className="p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle text-left flex items-center justify-between gap-2 transition-colors"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-ink truncate">{row.region}</div>
-                  <div className="text-[11px] text-muted">
-                    {row.company_count} accounts
-                    {Number(row.open_opp_usd || 0) > 0
-                      ? ` · $${Math.round(Number(row.open_opp_usd)).toLocaleString()} open`
-                      : ''}
+            }
+          >
+            {isLoading ? (
+              <div className="space-y-2">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <div
+                    key={`sk-region-${i}`}
+                    className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2"
+                  >
+                    <div className="space-y-1.5">
+                      <Skeleton className="h-3.5 w-28" />
+                      <Skeleton className="h-2.5 w-20" />
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Skeleton className="h-5 w-12 rounded-full" />
+                      <Skeleton className="h-5 w-12 rounded-full" />
+                    </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <StatusChip label={`${row.current_count} Cur`} tone="success" />
-                  <StatusChip label={`${row.potential_count} Pot`} tone="brand" />
-                </div>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-72 overflow-y-auto pr-1">
-            {(data?.byCountry || []).map((row: any) => (
-              <button
-                key={row.country}
-                onClick={() => navigate(`/companies?country=${encodeURIComponent(row.country)}`)}
-                className="p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle text-left flex items-center justify-between gap-2 transition-colors"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-ink truncate">
-                    {row.country}{' '}
-                    <span className="text-[11px] font-normal text-muted">
-                      ({row.alpha3 || '—'})
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-muted truncate">{row.region}</div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <StatusChip label={`${row.current_count} Cur`} tone="success" />
-                  <StatusChip label={`${row.potential_count} Pot`} tone="brand" />
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </Card>
+                ))}
+              </div>
+            ) : breakdownView === 'region' ? (
+              <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                {(data?.byRegion || []).map((row: any) => (
+                  <button
+                    key={row.region}
+                    onClick={() => navigate(`/companies?region=${encodeURIComponent(row.region)}`)}
+                    className="w-full p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle text-left flex items-center justify-between gap-2 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-ink truncate">{row.region}</div>
+                      <div className="text-[11px] text-muted">
+                        {row.company_count} accounts
+                        {Number(row.open_opp_usd || 0) > 0
+                          ? ` · ${formatCompactUsd(Number(row.open_opp_usd))} open`
+                          : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <StatusChip label={`${row.current_count} Cur`} tone="success" />
+                      <StatusChip label={`${row.potential_count} Pot`} tone="brand" />
+                    </div>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                {(data?.byCountry || []).map((row: any) => (
+                  <button
+                    key={row.country}
+                    onClick={() => navigate(`/companies?country=${encodeURIComponent(row.country)}`)}
+                    className="w-full p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle text-left flex items-center justify-between gap-2 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-ink truncate">
+                        {row.country}{' '}
+                        <span className="text-[11px] font-normal text-muted">
+                          ({row.alpha3 || '—'})
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-muted truncate">{row.region}</div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <StatusChip label={`${row.current_count} Cur`} tone="success" />
+                      <StatusChip label={`${row.potential_count} Pot`} tone="brand" />
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+      </div>
 
       {/* Monthly Deal Breakdown Modal */}
       <Modal
