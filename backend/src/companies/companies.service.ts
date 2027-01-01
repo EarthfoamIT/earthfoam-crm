@@ -531,13 +531,13 @@ export class CompaniesService {
 
   private async assertUniqueEmailDomains(
     rawDomains: string | null | undefined,
-    erpCompanyId: number,
+    _erpCompanyId: number,
     excludeCompanyId?: number,
   ) {
     const targetDomains = splitCsv(rawDomains).map((d) => d.toLowerCase());
     if (targetDomains.length === 0) return;
 
-    const params: any[] = [erpCompanyId];
+    const params: any[] = [];
     let excludeSql = '';
     if (excludeCompanyId) {
       excludeSql = 'AND id <> ?';
@@ -547,7 +547,7 @@ export class CompaniesService {
     const existing = await this.db.query<any[]>(
       `SELECT id, name, email_domains
        FROM crm_companies
-       WHERE deleted_at IS NULL AND erp_company_id = ? ${excludeSql}
+       WHERE deleted_at IS NULL ${excludeSql}
          AND email_domains IS NOT NULL AND TRIM(email_domains) <> ''`,
       params,
     );

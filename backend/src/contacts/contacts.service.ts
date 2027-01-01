@@ -124,6 +124,8 @@ export class ContactsService {
         ? Number(body?.erp_company_id || 3)
         : (user.erp_company_id ?? 3);
 
+    await this.assertUniqueContactEmailAcrossCompanies(email, companyId);
+
     let country = body?.country ? String(body.country).trim() : null;
     let region = body?.region ? String(body.region).trim() : null;
     if (country && !region) {
@@ -163,9 +165,43 @@ export class ContactsService {
     return { id: Number(res.insertId), full_name: fullName, company_id: companyId };
   }
 
+  private async assertUniqueContactEmailAcrossCompanies(
+    email: string | null | undefined,
+    companyId: number | null,
+    excludeContactId?: number,
+  ) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail) return;
+    const params: any[] = [cleanEmail];
+    let excludeSql = '';
+    if (excludeContactId) {
+      excludeSql = 'AND ct.id <> ?';
+      params.push(excludeContactId);
+    }
+    const rows = await this.db.query<any[]>(
+      `SELECT ct.id, ct.company_id, c.name AS company_name
+       FROM crm_contacts ct
+       LEFT JOIN crm_companies c ON c.id = ct.company_id
+       WHERE ct.deleted_at IS NULL AND LOWER(TRIM(ct.email)) = ? ${excludeSql}
+       LIMIT 1`,
+      params,
+    );
+    const conflict = rows?.[0];
+    if (!conflict) return;
+    const sameCompany =
+      companyId != null && conflict.company_id != null && Number(conflict.company_id) === Number(companyId);
+    if (!sameCompany) {
+      throw new BadRequestException(
+        conflict.company_name
+          ? `Email "${cleanEmail}" is already registered under "${conflict.company_name}".`
+          : `Email "${cleanEmail}" is already registered to another contact.`,
+      );
+    }
+  }
+
   private async assertContactAccess(user: CrmAuthUser, contactId: number) {
     const rows = await this.db.query<any[]>(
-      `SELECT id, company_id, erp_company_id, owner_id
+      `SELECT id, company_id, erp_company_id, owner_id, email
        FROM crm_contacts
        WHERE id = ? AND deleted_at IS NULL
        LIMIT 1`,
@@ -196,7 +232,7 @@ export class ContactsService {
   }
 
   async update(user: CrmAuthUser, id: number, body: any) {
-    await this.assertContactAccess(user, id);
+    const current = await this.assertContactAccess(user, id);
 
     if (body.company_id !== undefined && body.company_id) {
       const compVis = buildCompanyVisibilityWhere(user, 'c', null);
@@ -207,6 +243,24 @@ export class ContactsService {
       if (!targetComp?.[0]) {
         throw new ForbiddenException('You do not have access to the target company.');
       }
+    }
+
+    const nextEmail =
+      body.email !== undefined
+        ? body.email
+          ? String(body.email).trim().toLowerCase()
+          : null
+        : current.email;
+    const nextCompanyId =
+      body.company_id !== undefined
+        ? body.company_id
+          ? Number(body.company_id)
+          : null
+        : current.company_id
+          ? Number(current.company_id)
+          : null;
+    if (body.email !== undefined || body.company_id !== undefined) {
+      await this.assertUniqueContactEmailAcrossCompanies(nextEmail, nextCompanyId, id);
     }
 
     const fields: string[] = [];

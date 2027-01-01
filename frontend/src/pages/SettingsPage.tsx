@@ -685,9 +685,9 @@ export const SettingsPage: React.FC = () => {
               </div>
             ) : (
               teamMailHealth.map((m: any) => {
+                const hasCreds = Boolean(m.has_credentials);
                 const lastMs = m.last_synced_at ? new Date(m.last_synced_at).getTime() : 0;
                 const staleHours = lastMs ? (Date.now() - lastMs) / 3600000 : 999;
-                const hasError = Boolean(m.last_error);
                 const isStale = !lastMs || staleHours > 24;
                 return (
                   <div
@@ -703,15 +703,10 @@ export const SettingsPage: React.FC = () => {
                         {m.provider} · {Number(m.synced_count || 0).toLocaleString()} synced · Last:{' '}
                         {m.last_synced_at ? formatDateTime(m.last_synced_at) : 'Never'}
                       </div>
-                      {hasError ? (
-                        <div className="text-[11px] text-[#B42318] mt-0.5 truncate">
-                          Error: {m.last_error}
-                        </div>
-                      ) : null}
                     </div>
                     <StatusChip
-                      label={hasError ? 'Sync Error' : isStale ? 'Stale (>24h)' : 'Healthy'}
-                      tone={hasError ? 'danger' : isStale ? 'warning' : 'success'}
+                      label={!hasCreds ? 'Awaiting Login' : isStale ? 'Stale (>24h)' : 'Healthy'}
+                      tone={!hasCreds ? 'neutral' : isStale ? 'warning' : 'success'}
                     />
                   </div>
                 );

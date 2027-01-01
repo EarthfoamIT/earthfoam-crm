@@ -45,9 +45,13 @@ export const TasksPage: React.FC = () => {
   const overdueCount = useMemo(
     () =>
       tasks.filter(
-        (t: any) => !t.completed_at && t.due_at && String(t.due_at).slice(0, 10) < todayStr,
+        (t: any) =>
+          (!repFilter || String(t.assigned_to_name || '') === repFilter) &&
+          !t.completed_at &&
+          t.due_at &&
+          String(t.due_at).slice(0, 10) < todayStr,
       ).length,
-    [tasks, todayStr],
+    [tasks, repFilter, todayStr],
   );
 
   const availableReps = useMemo(() => {

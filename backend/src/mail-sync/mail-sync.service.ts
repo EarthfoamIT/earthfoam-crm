@@ -71,7 +71,8 @@ function computeSharedThreadKey(
   return (
     rootRef ||
     inReplyTo ||
-    (normalizedSubject ? `subj:${companyId || 0}:${normalizedSubject}` : rfcId)
+    rfcId ||
+    (normalizedSubject ? `subj:${companyId || 0}:${normalizedSubject}` : '')
   ).slice(0, 250);
 }
 
@@ -481,7 +482,8 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
          ma.provider,
          ma.email AS mailbox_email,
          ma.last_synced_at,
-         ma.last_error,
+         ((ma.encrypted_access_token IS NOT NULL AND ma.encrypted_access_token <> '') OR
+          (ma.encrypted_imap_password IS NOT NULL AND ma.encrypted_imap_password <> '')) AS has_credentials,
          (SELECT COUNT(*) FROM crm_emails e WHERE e.mail_account_id = ma.id) AS synced_count
        FROM crm_mail_accounts ma
        INNER JOIN crm_users u ON u.id = ma.user_id

@@ -314,6 +314,15 @@ export class AdminService {
     const target = existingRows?.[0];
     if (!target) throw new BadRequestException('User not found.');
 
+    const nextRole =
+      body.role !== undefined ? String(body.role || '').trim().toUpperCase() : undefined;
+    if (
+      nextRole !== undefined &&
+      !['SUPER_ADMIN', 'DIVISION_ADMIN', 'MANAGER', 'REP'].includes(nextRole)
+    ) {
+      throw new BadRequestException('Invalid role.');
+    }
+
     const callerDiv = Number(caller.erp_company_id ?? 3);
     if (caller.role !== 'SUPER_ADMIN') {
       if (target.role === 'SUPER_ADMIN') {
@@ -325,8 +334,7 @@ export class AdminService {
       if (target.role === 'DIVISION_ADMIN' && Number(target.id) !== Number(caller.id)) {
         throw new ForbiddenException('Cannot modify another Division Admin account.');
       }
-      if (body.role !== undefined) {
-        const nextRole = String(body.role).toUpperCase();
+      if (nextRole !== undefined) {
         if (nextRole === 'SUPER_ADMIN') {
           throw new ForbiddenException('Cannot grant Super Admin role.');
         }
@@ -374,11 +382,15 @@ export class AdminService {
       fields.push('password_hash = ?');
       params.push(hash);
     }
-    for (const col of ['full_name', 'role', 'auth_provider', 'managed_regions', 'managed_countries']) {
+    for (const col of ['full_name', 'auth_provider', 'managed_regions', 'managed_countries']) {
       if (body[col] !== undefined) {
         fields.push(`${col} = ?`);
         params.push(body[col] === '' ? null : body[col]);
       }
+    }
+    if (nextRole !== undefined) {
+      fields.push('role = ?');
+      params.push(nextRole);
     }
     if (body.erp_company_id !== undefined) {
       fields.push('erp_company_id = ?');
@@ -388,7 +400,7 @@ export class AdminService {
       fields.push('is_active = ?');
       params.push(body.is_active ? 1 : 0);
     }
-    const effectiveRole = String(body.role || target.role || 'REP').toUpperCase();
+    const effectiveRole = nextRole || String(target.role || 'REP').toUpperCase();
     if (body.permissions !== undefined) {
       fields.push('permissions_json = ?');
       params.push(
