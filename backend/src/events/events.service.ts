@@ -4,6 +4,7 @@ import path from 'path';
 import Holidays from 'date-holidays';
 import { DbService } from '../db/db.service';
 import { CrmAuthUser, buildCompanyVisibilityWhere } from '../common/visibility.util';
+import { reserveDailyTextAiQuota } from '../common/ai-quota.util';
 
 export type EventCategory =
   | 'GREETING'
@@ -246,6 +247,21 @@ export class EventsService {
   private readonly hd = new Holidays();
   private readonly countryNameToIso = new Map<string, string>();
   private greetingCardTablesReady = false;
+  private greetingCardLock: Promise<void> = Promise.resolve();
+
+  private async withGreetingCardLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.greetingCardLock;
+    let releaseLock!: () => void;
+    this.greetingCardLock = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      releaseLock();
+    }
+  }
 
   constructor(private readonly db: DbService) {
     const map = this.hd.getCountries('en') || {};
@@ -725,19 +741,35 @@ export class EventsService {
   }
 
   async deleteEvent(id: number) {
-    await this.db.execute(`DELETE FROM crm_events WHERE id = ?`, [id]);
+    if (!Number.isFinite(id) || id <= 0) {
+      throw new BadRequestException('Invalid event ID.');
+    }
+    const rows = await this.db.query<any[]>(
+      `SELECT id, is_custom FROM crm_events WHERE id = ? LIMIT 1`,
+      [id],
+    );
+    if (!rows?.[0]) {
+      throw new BadRequestException('Event not found.');
+    }
+    if (!rows[0].is_custom) {
+      throw new BadRequestException('Only custom events can be deleted. Built-in holidays can be hidden instead.');
+    }
+    await this.db.execute(`DELETE FROM crm_events WHERE id = ? AND is_custom = 1`, [id]);
     return { ok: true };
   }
 
-  async generateHolidayGreeting(body: {
-    eventTitle: string;
-    country?: string;
-    tone?: 'warm' | 'formal' | 'short';
-    customerType?: string;
-    currentSubject?: string;
-    currentBodyText?: string;
-    refinementInstruction?: string;
-  }) {
+  async generateHolidayGreeting(
+    user: CrmAuthUser,
+    body: {
+      eventTitle: string;
+      country?: string;
+      tone?: 'warm' | 'formal' | 'short';
+      customerType?: string;
+      currentSubject?: string;
+      currentBodyText?: string;
+      refinementInstruction?: string;
+    },
+  ) {
     const eventTitle = String(body?.eventTitle || '').trim();
     const refinementInstruction = String(body?.refinementInstruction || '').trim();
     if (!eventTitle && !refinementInstruction) {
@@ -807,6 +839,8 @@ export class EventsService {
       model,
     )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
+    const quotaSlot = await reserveDailyTextAiQuota(this.db, user, 'GREETING_TEXT', eventTitle || null);
+
     let rawText = '';
     try {
       const resp = await fetch(endpoint, {
@@ -832,6 +866,7 @@ export class EventsService {
           .join('')
           .trim() || '';
     } catch (err: any) {
+      await quotaSlot.release();
       if (err instanceof BadRequestException) throw err;
       console.error('[Gemini Greeting] Fetch error:', err?.message || err);
       throw new BadRequestException('Failed to generate greeting with Gemini AI.');
@@ -847,6 +882,7 @@ export class EventsService {
     try {
       parsed = JSON.parse(cleaned);
     } catch {
+      await quotaSlot.release();
       throw new BadRequestException('Gemini AI returned an unexpected format. Please try again.');
     }
 
@@ -1035,35 +1071,52 @@ export class EventsService {
     };
   }
 
-  async listSavedGreetingCards() {
+  async listSavedGreetingCards(limitRaw?: number, offsetRaw?: number) {
     await this.ensureGreetingCardTables();
-    const rows = await this.db.query<any[]>(
-      `SELECT cache_key, event_title, style, aspect_ratio, mime_type, image_base64, model, created_at
-       FROM crm_event_greeting_cards
-       ORDER BY created_at DESC
-       LIMIT 24`,
-    );
+    const limit = Math.max(1, Math.min(12, Math.floor(Number(limitRaw) || 8)));
+    const offset = Math.max(0, Math.floor(Number(offsetRaw) || 0));
+
+    const [countRows, rows] = await Promise.all([
+      this.db.query<any[]>(`SELECT COUNT(*) AS cnt FROM crm_event_greeting_cards`),
+      this.db.query<any[]>(
+        `SELECT cache_key, event_title, style, aspect_ratio, mime_type, image_base64, model, created_at
+         FROM crm_event_greeting_cards
+         ORDER BY created_at DESC
+         LIMIT ${limit} OFFSET ${offset}`,
+      ),
+    ]);
+
+    const total = Number(countRows?.[0]?.cnt || 0);
+    const cards = (rows || []).map((r) => ({
+      cache_key: r.cache_key,
+      event_title: r.event_title,
+      style: r.style,
+      aspect_ratio: r.aspect_ratio,
+      model: r.model,
+      created_at: r.created_at,
+      image_data_url: `data:${r.mime_type};base64,${r.image_base64}`,
+    }));
+
     return {
-      cards: (rows || []).map((r) => ({
-        cache_key: r.cache_key,
-        event_title: r.event_title,
-        style: r.style,
-        aspect_ratio: r.aspect_ratio,
-        model: r.model,
-        created_at: r.created_at,
-        image_data_url: `data:${r.mime_type};base64,${r.image_base64}`,
-      })),
+      cards,
+      total,
+      limit,
+      offset,
+      has_more: offset + cards.length < total,
     };
   }
 
-  async pitchGreetingCardConcepts(body: {
-    eventTitle: string;
-    country?: string;
-    style?: 'cultural' | 'brand_twist';
-    aspectRatio?: '1:1' | '16:9';
-    languageMode?: 'english' | 'bilingual';
-    customNote?: string;
-  }) {
+  async pitchGreetingCardConcepts(
+    user: CrmAuthUser,
+    body: {
+      eventTitle: string;
+      country?: string;
+      style?: 'cultural' | 'brand_twist';
+      aspectRatio?: '1:1' | '16:9';
+      languageMode?: 'english' | 'bilingual';
+      customNote?: string;
+    },
+  ) {
     const eventTitle = String(body?.eventTitle || '').trim() || 'Holiday Greetings';
     const country = String(body?.country || '').trim();
     const style: 'cultural' | 'brand_twist' =
@@ -1107,6 +1160,8 @@ export class EventsService {
       .filter(Boolean)
       .join('\n');
 
+    const quotaSlot = await reserveDailyTextAiQuota(this.db, user, 'GREETING_CONCEPTS', eventTitle);
+
     try {
       const resp = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -1142,6 +1197,7 @@ export class EventsService {
       const concepts = Array.isArray(parsed?.concepts) ? parsed.concepts.slice(0, 3) : [];
       return { concepts, aspectRatio, style };
     } catch (err: any) {
+      await quotaSlot.release();
       if (err instanceof BadRequestException) throw err;
       throw new BadRequestException('Could not generate concepts. Please try again.');
     }
@@ -1187,26 +1243,26 @@ export class EventsService {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '')
       .slice(0, 90);
-    const cacheKey = `${normEvent || 'holiday'}|${year}|${style}|${aspectRatio}`;
+    const baseCacheKey = `${normEvent || 'holiday'}|${year}|${style}|${aspectRatio}`;
+    const isCustomVariant = Boolean(
+      customNote || refinementInstruction || body?.selectedImagePrompt || hasRefUpload,
+    );
+    const cacheKey = isCustomVariant
+      ? `${baseCacheKey}|v-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`.slice(0, 180)
+      : baseCacheKey;
 
     await this.ensureGreetingCardTables();
 
-    if (
-      !body?.forceRefresh &&
-      !customNote &&
-      !refinementInstruction &&
-      !body?.selectedImagePrompt &&
-      !hasRefUpload
-    ) {
+    if (!body?.forceRefresh && !isCustomVariant) {
       const cachedRows = await this.db.query<any[]>(
         `SELECT mime_type, image_base64, model FROM crm_event_greeting_cards WHERE cache_key = ? LIMIT 1`,
-        [cacheKey],
+        [baseCacheKey],
       );
       if (cachedRows?.[0]?.image_base64) {
         const quota = await this.getGreetingCardQuota(user);
         return {
           cached: true,
-          cache_key: cacheKey,
+          cache_key: baseCacheKey,
           image_data_url: `data:${cachedRows[0].mime_type};base64,${cachedRows[0].image_base64}`,
           concept: body?.previousConcept || undefined,
           model: cachedRows[0].model,
@@ -1215,220 +1271,232 @@ export class EventsService {
       }
     }
 
-    const quota = await this.getGreetingCardQuota(user);
-    if (quota.org_remaining <= 0) {
-      throw new HttpException(
-        `Daily organization limit reached (${quota.org_limit}/${quota.org_limit} images used today). You can still edit text on existing cards or try again tomorrow.`,
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-    if (quota.user_remaining <= 0) {
-      throw new HttpException(
-        `Your daily image limit is reached (${quota.user_limit}/${quota.user_limit} used today). You can still edit text on existing cards or try again tomorrow.`,
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
     const apiKey = (process.env.GEMINI_API_KEY || '').trim();
     if (!apiKey) {
       throw new BadRequestException('Gemini API key is not configured on the server.');
     }
     const model = process.env.GEMINI_IMAGE_MODEL || 'gemini-3-pro-image';
 
-    let concept = String(body?.previousConcept || '').trim();
-    const requestParts: any[] = [];
-
-    if (refinementInstruction) {
-      let prevMime = '';
-      let prevData = '';
-      const lookupKey = String(body?.previousCacheKey || cacheKey || '').trim();
-      if (lookupKey) {
-        const prevRows = await this.db.query<any[]>(
-          `SELECT mime_type, image_base64 FROM crm_event_greeting_cards WHERE cache_key = ? LIMIT 1`,
-          [lookupKey],
+    // Atomically reserve a daily quota slot before calling Gemini so parallel requests cannot bypass the cap.
+    const reservationId = await this.withGreetingCardLock(async () => {
+      const quota = await this.getGreetingCardQuota(user);
+      if (quota.org_remaining <= 0) {
+        throw new HttpException(
+          `Daily organization limit reached (${quota.org_limit}/${quota.org_limit} images used today). You can still edit text on existing cards or try again tomorrow.`,
+          HttpStatus.TOO_MANY_REQUESTS,
         );
-        if (prevRows?.[0]?.image_base64) {
-          prevMime = String(prevRows[0].mime_type || 'image/png');
-          prevData = String(prevRows[0].image_base64);
-        }
       }
-      if (!prevData && body?.previousImageDataUrl) {
-        const match = String(body.previousImageDataUrl).match(/^data:([^;]+);base64,(.+)$/);
-        if (match) {
-          prevMime = match[1];
-          prevData = match[2];
-        }
+      if (quota.user_remaining <= 0) {
+        throw new HttpException(
+          `Your daily image limit is reached (${quota.user_limit}/${quota.user_limit} used today). You can still edit text on existing cards or try again tomorrow.`,
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
       }
-      if (prevData) {
+      const ins: any = await this.db.execute(
+        `INSERT INTO crm_ai_usage_logs (user_id, feature, cache_key) VALUES (?, 'GREETING_CARD', ?)`,
+        [user.id, cacheKey],
+      );
+      return Number(ins?.insertId || 0);
+    });
+
+    try {
+      let concept = String(body?.previousConcept || '').trim();
+      const requestParts: any[] = [];
+
+      if (refinementInstruction) {
+        let prevMime = '';
+        let prevData = '';
+        const lookupKey = String(body?.previousCacheKey || baseCacheKey || '').trim();
+        if (lookupKey) {
+          const prevRows = await this.db.query<any[]>(
+            `SELECT mime_type, image_base64 FROM crm_event_greeting_cards WHERE cache_key = ? LIMIT 1`,
+            [lookupKey],
+          );
+          if (prevRows?.[0]?.image_base64) {
+            prevMime = String(prevRows[0].mime_type || 'image/png');
+            prevData = String(prevRows[0].image_base64);
+          }
+        }
+        if (!prevData && body?.previousImageDataUrl) {
+          const match = String(body.previousImageDataUrl).match(/^data:([^;]+);base64,(.+)$/);
+          if (match) {
+            prevMime = match[1];
+            prevData = match[2];
+          }
+        }
+        if (prevData) {
+          requestParts.push({
+            inlineData: { mimeType: prevMime || 'image/png', data: prevData },
+          });
+        }
         requestParts.push({
-          inlineData: { mimeType: prevMime || 'image/png', data: prevData },
+          text: [
+            `Refine this luxury B2B holiday greeting card image according to the user's instruction: "${refinementInstruction}".`,
+            `Keep the minimalist, agency-grade studio photography aesthetic, clean editorial holiday typography, and uncluttered negative space in the bottom-right corner.`,
+            `CRITICAL: Strictly NO company logo, NO brand name "Earthfoam", and NO watermarks anywhere in the image.`,
+          ].join(' '),
         });
-      }
-      requestParts.push({
-        text: [
-          `Refine this luxury B2B holiday greeting card image according to the user's instruction: "${refinementInstruction}".`,
-          `Keep the minimalist, agency-grade studio photography aesthetic, clean editorial holiday typography, and uncluttered negative space in the bottom-right corner.`,
-          `CRITICAL: Strictly NO company logo, NO brand name "Earthfoam", and NO watermarks anywhere in the image.`,
-        ].join(' '),
-      });
-      concept = concept
-        ? `${concept} (Refined: ${refinementInstruction})`
-        : `Refined: ${refinementInstruction}`;
-    } else if (hasRefUpload && body?.referenceImageDataUrl) {
-      const refMatch = String(body.referenceImageDataUrl).match(/^data:([^;]+);base64,(.+)$/);
-      if (refMatch) {
-        requestParts.push({
-          inlineData: { mimeType: refMatch[1], data: refMatch[2] },
-        });
-      }
-      if (style === 'brand_twist') {
-        const latexRef = this.loadLatexReferenceBase64();
-        if (latexRef) {
+        concept = concept
+          ? `${concept} (Refined: ${refinementInstruction})`
+          : `Refined: ${refinementInstruction}`;
+      } else if (hasRefUpload && body?.referenceImageDataUrl) {
+        const refMatch = String(body.referenceImageDataUrl).match(/^data:([^;]+);base64,(.+)$/);
+        if (refMatch) {
           requestParts.push({
-            inlineData: { mimeType: 'image/webp', data: latexRef },
+            inlineData: { mimeType: refMatch[1], data: refMatch[2] },
           });
         }
-      }
-      concept = customNote
-        ? `Adapted from inspiration: ${customNote}`
-        : `Adapted from uploaded inspiration for ${eventTitle || 'Earthfoam'}`;
-      requestParts.push({
-        text: [
-          `Use the uploaded sample holiday image as creative & mood inspiration to design a clean, agency-grade ${aspectRatio === '16:9' ? '16:9 wide banner' : '1:1 square postcard'} greeting card for Earthfoam (natural organic latex foam manufacturer) celebrating "${eventTitle || 'Holiday Greetings'}"${country ? ` (${country})` : ''}.`,
-          style === 'brand_twist'
-            ? `Cater it for Earthfoam by incorporating realistic perforated cream natural latex foam or rubber-tree leaves (using the attached latex material reference if provided).`
-            : `Keep the refined festive aesthetic and authentic colors.`,
-          languageMode === 'bilingual'
-            ? `Use bilingual local native script + English editorial typography.`
-            : `Use crisp, poetic English editorial typography.`,
-          customNote ? `User instruction: "${customNote}".` : '',
-          `Remove any third-party logos, watermarks, or cluttered clipart from the inspiration. Leave the bottom-right corner uncluttered for Earthfoam's logo overlay. Strictly NO brand name "Earthfoam" or logos in the generated image.`,
-        ]
-          .filter(Boolean)
-          .join(' '),
-      });
-    } else if (body?.selectedImagePrompt) {
-      concept = String(body.selectedConcept || `Custom concept for ${eventTitle}`).trim();
-      const promptWithGuards = `${String(body.selectedImagePrompt)} Keep bottom-right corner uncluttered. Strictly no sparkles, no clipart, no company logo, no brand name "Earthfoam", and no watermarks.`;
-      if (style === 'brand_twist') {
-        const latexRef = this.loadLatexReferenceBase64();
-        if (latexRef) {
-          requestParts.push({
-            inlineData: { mimeType: 'image/webp', data: latexRef },
-          });
-          requestParts.push({
-            text: `Use the attached photograph solely as a material texture reference for Earthfoam's authentic cream perforated pin-core natural latex foam and fresh green rubber-tree leaves (do not copy any embossed logo text). ${promptWithGuards}`,
-          });
+        if (style === 'brand_twist') {
+          const latexRef = this.loadLatexReferenceBase64();
+          if (latexRef) {
+            requestParts.push({
+              inlineData: { mimeType: 'image/webp', data: latexRef },
+            });
+          }
+        }
+        concept = customNote
+          ? `Adapted from inspiration: ${customNote}`
+          : `Adapted from uploaded inspiration for ${eventTitle || 'Earthfoam'}`;
+        requestParts.push({
+          text: [
+            `Use the uploaded sample holiday image as creative & mood inspiration to design a clean, agency-grade ${aspectRatio === '16:9' ? '16:9 wide banner' : '1:1 square postcard'} greeting card for Earthfoam (natural organic latex foam manufacturer) celebrating "${eventTitle || 'Holiday Greetings'}"${country ? ` (${country})` : ''}.`,
+            style === 'brand_twist'
+              ? `Cater it for Earthfoam by incorporating realistic perforated cream natural latex foam or rubber-tree leaves (using the attached latex material reference if provided).`
+              : `Keep the refined festive aesthetic and authentic colors.`,
+            languageMode === 'bilingual'
+              ? `Use bilingual local native script + English editorial typography.`
+              : `Use crisp, poetic English editorial typography.`,
+            customNote ? `User instruction: "${customNote}".` : '',
+            `Remove any third-party logos, watermarks, or cluttered clipart from the inspiration. Leave the bottom-right corner uncluttered for Earthfoam's logo overlay. Strictly NO brand name "Earthfoam" or logos in the generated image.`,
+          ]
+            .filter(Boolean)
+            .join(' '),
+        });
+      } else if (body?.selectedImagePrompt) {
+        concept = String(body.selectedConcept || `Custom concept for ${eventTitle}`).trim();
+        const promptWithGuards = `${String(body.selectedImagePrompt)} Keep bottom-right corner uncluttered. Strictly no sparkles, no clipart, no company logo, no brand name "Earthfoam", and no watermarks.`;
+        if (style === 'brand_twist') {
+          const latexRef = this.loadLatexReferenceBase64();
+          if (latexRef) {
+            requestParts.push({
+              inlineData: { mimeType: 'image/webp', data: latexRef },
+            });
+            requestParts.push({
+              text: `Use the attached photograph solely as a material texture reference for Earthfoam's authentic cream perforated pin-core natural latex foam and fresh green rubber-tree leaves (do not copy any embossed logo text). ${promptWithGuards}`,
+            });
+          } else {
+            requestParts.push({ text: promptWithGuards });
+          }
         } else {
           requestParts.push({ text: promptWithGuards });
         }
       } else {
-        requestParts.push({ text: promptWithGuards });
-      }
-    } else {
-      const directed = await this.createArtDirectorPrompt({
-        apiKey,
-        eventTitle: eventTitle || 'Holiday Greetings',
-        country,
-        style,
-        aspectRatio,
-        languageMode,
-        customNote,
-      });
-      concept = directed.concept;
-      if (style === 'brand_twist') {
-        const latexRef = this.loadLatexReferenceBase64();
-        if (latexRef) {
-          requestParts.push({
-            inlineData: { mimeType: 'image/webp', data: latexRef },
-          });
-          requestParts.push({
-            text: `Use the attached photograph solely as a material texture reference for Earthfoam's authentic cream perforated pin-core natural latex foam and fresh green rubber-tree leaves (do not copy any embossed logo text). ${directed.imagePrompt}`,
-          });
+        const directed = await this.createArtDirectorPrompt({
+          apiKey,
+          eventTitle: eventTitle || 'Holiday Greetings',
+          country,
+          style,
+          aspectRatio,
+          languageMode,
+          customNote,
+        });
+        concept = directed.concept;
+        if (style === 'brand_twist') {
+          const latexRef = this.loadLatexReferenceBase64();
+          if (latexRef) {
+            requestParts.push({
+              inlineData: { mimeType: 'image/webp', data: latexRef },
+            });
+            requestParts.push({
+              text: `Use the attached photograph solely as a material texture reference for Earthfoam's authentic cream perforated pin-core natural latex foam and fresh green rubber-tree leaves (do not copy any embossed logo text). ${directed.imagePrompt}`,
+            });
+          } else {
+            requestParts.push({ text: directed.imagePrompt });
+          }
         } else {
           requestParts.push({ text: directed.imagePrompt });
         }
-      } else {
-        requestParts.push({ text: directed.imagePrompt });
-      }
-    }
-
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model,
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    let mimeType = 'image/png';
-    let imageBase64 = '';
-    try {
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: requestParts }],
-          generationConfig: {
-            responseModalities: ['IMAGE'],
-          },
-        }),
-      });
-
-      if (!resp.ok) {
-        const errBody = await resp.text().catch(() => '');
-        console.error('[Gemini Image] HTTP error:', resp.status, errBody.slice(0, 400));
-        throw new BadRequestException(
-          `Image generation failed (${resp.status}). Please try again.`,
-        );
       }
 
-      const payload: any = await resp.json();
-      const parts: any[] = payload?.candidates?.[0]?.content?.parts || [];
-      const imgPart = parts.find((p) => p?.inlineData?.data);
-      if (!imgPart?.inlineData?.data) {
-        throw new BadRequestException('Gemini did not return an image. Please try again.');
-      }
-      mimeType = String(imgPart.inlineData.mimeType || 'image/png');
-      imageBase64 = String(imgPart.inlineData.data);
-    } catch (err: any) {
-      if (err instanceof BadRequestException || err instanceof HttpException) throw err;
-      console.error('[Gemini Image] Fetch error:', err?.message || err);
-      throw new BadRequestException('Failed to reach Gemini Image service.');
-    }
-
-    await this.db.execute(
-      `INSERT INTO crm_event_greeting_cards
-         (cache_key, event_title, style, aspect_ratio, mime_type, image_base64, model, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         mime_type = VALUES(mime_type),
-         image_base64 = VALUES(image_base64),
-         model = VALUES(model),
-         created_by = VALUES(created_by),
-         created_at = CURRENT_TIMESTAMP`,
-      [
-        cacheKey,
-        (eventTitle || 'Holiday').slice(0, 200),
-        style,
-        aspectRatio,
-        mimeType,
-        imageBase64,
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         model,
-        user.id,
-      ],
-    );
+      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-    await this.db.execute(
-      `INSERT INTO crm_ai_usage_logs (user_id, feature, cache_key) VALUES (?, 'GREETING_CARD', ?)`,
-      [user.id, cacheKey],
-    );
+      let mimeType = 'image/png';
+      let imageBase64 = '';
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: requestParts }],
+            generationConfig: {
+              responseModalities: ['IMAGE'],
+            },
+          }),
+        });
 
-    const updatedQuota = await this.getGreetingCardQuota(user);
+        if (!resp.ok) {
+          const errBody = await resp.text().catch(() => '');
+          console.error('[Gemini Image] HTTP error:', resp.status, errBody.slice(0, 400));
+          throw new BadRequestException(
+            `Image generation failed (${resp.status}). Please try again.`,
+          );
+        }
 
-    return {
-      cached: false,
-      cache_key: cacheKey,
-      image_data_url: `data:${mimeType};base64,${imageBase64}`,
-      concept,
-      model,
-      quota: updatedQuota,
-    };
+        const payload: any = await resp.json();
+        const parts: any[] = payload?.candidates?.[0]?.content?.parts || [];
+        const imgPart = parts.find((p) => p?.inlineData?.data);
+        if (!imgPart?.inlineData?.data) {
+          throw new BadRequestException('Gemini did not return an image. Please try again.');
+        }
+        mimeType = String(imgPart.inlineData.mimeType || 'image/png');
+        imageBase64 = String(imgPart.inlineData.data);
+      } catch (err: any) {
+        if (err instanceof BadRequestException || err instanceof HttpException) throw err;
+        console.error('[Gemini Image] Fetch error:', err?.message || err);
+        throw new BadRequestException('Failed to reach Gemini Image service.');
+      }
+
+      await this.db.execute(
+        `INSERT INTO crm_event_greeting_cards
+           (cache_key, event_title, style, aspect_ratio, mime_type, image_base64, model, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           mime_type = VALUES(mime_type),
+           image_base64 = VALUES(image_base64),
+           model = VALUES(model),
+           created_by = VALUES(created_by),
+           created_at = CURRENT_TIMESTAMP`,
+        [
+          cacheKey,
+          (eventTitle || 'Holiday').slice(0, 200),
+          style,
+          aspectRatio,
+          mimeType,
+          imageBase64,
+          model,
+          user.id,
+        ],
+      );
+
+      const updatedQuota = await this.getGreetingCardQuota(user);
+
+      return {
+        cached: false,
+        cache_key: cacheKey,
+        image_data_url: `data:${mimeType};base64,${imageBase64}`,
+        concept,
+        model,
+        quota: updatedQuota,
+      };
+    } catch (err) {
+      if (reservationId > 0) {
+        await this.db
+          .execute(`DELETE FROM crm_ai_usage_logs WHERE id = ?`, [reservationId])
+          .catch(() => {});
+      }
+      throw err;
+    }
   }
 }

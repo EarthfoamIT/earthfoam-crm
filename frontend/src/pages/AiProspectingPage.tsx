@@ -27,6 +27,14 @@ import { useAuth } from '@/context/AuthContext';
 import { canAccess } from '@/lib/permissions';
 import { Button, Card, Skeleton, SlideOverDrawer, StatusChip } from '@/components/ui';
 
+function safeHttpUrl(raw?: string | null): string | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(s)) return `https://${s}`;
+  return null;
+}
+
 interface AiProspect {
   name: string;
   website: string | null;
@@ -766,11 +774,9 @@ export const AiProspectingPage: React.FC = () => {
                               {[p.city, p.country].filter(Boolean).join(', ')}
                             </span>
                           ) : null}
-                          {p.website ? (
+                          {safeHttpUrl(p.website) ? (
                             <a
-                              href={
-                                p.website.startsWith('http') ? p.website : `https://${p.website}`
-                              }
+                              href={safeHttpUrl(p.website)!}
                               target="_blank"
                               rel="noreferrer"
                               className="inline-flex items-center gap-1 text-brand-text hover:underline font-semibold"
@@ -785,13 +791,13 @@ export const AiProspectingPage: React.FC = () => {
                               {p.public_email}
                             </span>
                           ) : null}
-                          {p.source_url ? (
+                          {safeHttpUrl(p.source_url) ? (
                             <a
-                              href={p.source_url}
+                              href={safeHttpUrl(p.source_url)!}
                               target="_blank"
                               rel="noreferrer"
                               className="inline-flex items-center gap-1 text-muted hover:text-brand-text hover:underline"
-                              title={p.source_url}
+                              title={safeHttpUrl(p.source_url)!}
                             >
                               <span>Source: {p.source_title || 'Web'}</span>
                               <ExternalLink className="w-2.5 h-2.5" />

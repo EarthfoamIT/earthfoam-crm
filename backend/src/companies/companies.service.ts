@@ -11,6 +11,15 @@ import {
   sanitizeEmailDomains,
   splitCsv,
 } from '../common/visibility.util';
+import { reserveDailyTextAiQuota } from '../common/ai-quota.util';
+
+function sanitizeHttpUrl(raw?: string | null): string | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(s)) return `https://${s}`;
+  return null;
+}
 
 function levenshtein(a: string, b: string): number {
   const m = a.length;
@@ -954,9 +963,12 @@ export class CompaniesService {
         let companyId: number;
         if (existing?.[0]) {
           companyId = Number(existing[0].id);
-          const mergedDomains = Array.from(
-            new Set([...splitCsv(existing[0].email_domains), ...splitCsv(parsedDomains)]),
-          ).join(',');
+          const mergedDomains = await this.filterAvailableEmailDomains(
+            Array.from(
+              new Set([...splitCsv(existing[0].email_domains), ...splitCsv(parsedDomains)]),
+            ).join(','),
+            [companyId],
+          );
           // Clear any soft-deleted row holding this erp_customer_id to avoid unique constraint collisions
           await this.db.execute(
             `UPDATE crm_companies SET erp_customer_id = NULL, erp_customer_code = NULL
@@ -1006,6 +1018,7 @@ export class CompaniesService {
             .join(', ');
 
           const defaultTeamId = await this.resolveDefaultTeamId(div, region, country);
+          const safeParsedDomains = await this.filterAvailableEmailDomains(parsedDomains);
 
           const res = await this.db.execute(
             `INSERT INTO crm_companies
@@ -1024,7 +1037,7 @@ export class CompaniesService {
               country,
               region,
               subregion,
-              parsedDomains || null,
+              safeParsedDomains || null,
               defaultTeamId,
               user.id,
             ],
@@ -1596,6 +1609,9 @@ export class CompaniesService {
       const row = existing[0];
       crmCompanyId = Number(row.id);
       const nextType = row.customer_type === 'CURRENT' ? 'CURRENT' : targetType;
+      const safeDomain = domain
+        ? (await this.filterAvailableEmailDomains(domain, [crmCompanyId])) || null
+        : null;
       await this.db.execute(
         `UPDATE crm_companies
          SET erp_customer_id = ?,
@@ -1617,7 +1633,7 @@ export class CompaniesService {
           String(payload?.city || '').trim() || null,
           country,
           region,
-          domain,
+          safeDomain,
           nextType,
           nextType,
           crmCompanyId,
@@ -1626,6 +1642,9 @@ export class CompaniesService {
       action = 'updated';
     } else {
       const defaultTeamId = await this.resolveDefaultTeamId(erpCompanyId, region, country);
+      const safeDomain = domain
+        ? (await this.filterAvailableEmailDomains(domain)) || null
+        : null;
       const ins: any = await this.db.execute(
         `INSERT INTO crm_companies
           (erp_company_id, erp_customer_id, erp_customer_code, name, normalized_name, customer_type,
@@ -1643,7 +1662,7 @@ export class CompaniesService {
           String(payload?.city || '').trim() || null,
           country,
           region,
-          domain,
+          safeDomain,
           defaultTeamId,
           targetType === 'SAMPLE' ? new Date() : null,
           targetType === 'CURRENT' ? new Date() : null,
@@ -2029,7 +2048,15 @@ export class CompaniesService {
       .filter(Boolean)
       .join('\n');
 
-    const { parsed, sources, model } = await this.callGeminiGrounded(prompt);
+    const quotaSlot = await reserveDailyTextAiQuota(this.db, user, 'COMPANY_RESEARCH', String(companyId));
+    let researchRes: { parsed: any; sources: any[]; model: string };
+    try {
+      researchRes = await this.callGeminiGrounded(prompt);
+    } catch (err) {
+      await quotaSlot.release();
+      throw err;
+    }
+    const { parsed, sources, model } = researchRes;
 
     const score = Math.max(0, Math.min(100, Math.round(Number(parsed?.icp_score) || 0)));
     const rawTier = String(parsed?.icp_tier || '').toUpperCase();
@@ -2161,12 +2188,14 @@ export class CompaniesService {
     const excludeExisting = body?.excludeExisting !== false;
     const skipSeen = body?.skipSeen !== false;
 
+    const compVis = buildCompanyVisibilityWhere(user, 'c', orgId);
+
     const [existingRows, seenRows] = await Promise.all([
       this.db.query<any[]>(
-        `SELECT id, name, normalized_name, email_domains, customer_type, country
-         FROM crm_companies
-         WHERE deleted_at IS NULL AND erp_company_id = ?`,
-        [orgId],
+        `SELECT c.id, c.name, c.normalized_name, c.email_domains, c.customer_type, c.country
+         FROM crm_companies c
+         WHERE ${compVis.sql}`,
+        compVis.params,
       ),
       skipSeen
         ? this.db.query<any[]>(
@@ -2272,7 +2301,15 @@ export class CompaniesService {
       .filter(Boolean)
       .join('\n');
 
-    const { parsed, sources, model } = await this.callGeminiGrounded(prompt);
+    const quotaSlot = await reserveDailyTextAiQuota(this.db, user, 'AI_PROSPECTS', queryText.slice(0, 120));
+    let searchRes: { parsed: any; sources: any[]; model: string };
+    try {
+      searchRes = await this.callGeminiGrounded(prompt);
+    } catch (err) {
+      await quotaSlot.release();
+      throw err;
+    }
+    const { parsed, sources, model } = searchRes;
     const rawProspects: any[] = Array.isArray(parsed?.prospects) ? parsed.prospects : [];
 
     const prospects = rawProspects
@@ -2299,8 +2336,8 @@ export class CompaniesService {
                 ? 'MEDIUM'
                 : 'LOW';
 
-        const websiteStr = p?.website ? String(p.website).trim() : null;
-        const sourceUrl = p?.source_url ? String(p.source_url).trim() : websiteStr;
+        const websiteStr = sanitizeHttpUrl(p?.website);
+        const sourceUrl = sanitizeHttpUrl(p?.source_url) || websiteStr;
         const sourceTitle = p?.source_title
           ? String(p.source_title).trim()
           : rawDom || name || 'Official Website';
@@ -2372,12 +2409,15 @@ export class CompaniesService {
     };
   }
 
-  async deepDiveAiProspect(body: {
-    name: string;
-    website?: string;
-    country?: string;
-    summary?: string;
-  }) {
+  async deepDiveAiProspect(
+    user: CrmAuthUser,
+    body: {
+      name: string;
+      website?: string;
+      country?: string;
+      summary?: string;
+    },
+  ) {
     const name = String(body?.name || '').trim();
     if (!name) {
       throw new BadRequestException('Company name is required for deep dive.');
@@ -2409,7 +2449,15 @@ export class CompaniesService {
       .filter(Boolean)
       .join('\n');
 
-    const { parsed, sources, model } = await this.callGeminiGrounded(prompt);
+    const quotaSlot = await reserveDailyTextAiQuota(this.db, user, 'AI_PROSPECT_DEEP_DIVE', name.slice(0, 120));
+    let diveRes: { parsed: any; sources: any[]; model: string };
+    try {
+      diveRes = await this.callGeminiGrounded(prompt);
+    } catch (err) {
+      await quotaSlot.release();
+      throw err;
+    }
+    const { parsed, sources, model } = diveRes;
 
     return {
       name,

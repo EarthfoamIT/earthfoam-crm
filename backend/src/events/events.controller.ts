@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
-import { CurrentUser, JwtAuthGuard, Roles, RolesGuard } from '../auth/auth.guard';
+import { CurrentUser, JwtAuthGuard, RequirePermission, Roles, RolesGuard } from '../auth/auth.guard';
 import { CrmAuthUser } from '../common/visibility.util';
 import { EventsService } from './events.service';
 
@@ -18,8 +18,10 @@ export class EventsController {
     return this.events.getCompanyUpcoming(country);
   }
 
+  @RequirePermission('campaigns', 'VIEW')
   @Post('generate-greeting')
   generateGreeting(
+    @CurrentUser() user: CrmAuthUser,
     @Body()
     body: {
       eventTitle: string;
@@ -31,21 +33,31 @@ export class EventsController {
       refinementInstruction?: string;
     },
   ) {
-    return this.events.generateHolidayGreeting(body);
+    return this.events.generateHolidayGreeting(user, body);
   }
 
+  @RequirePermission('campaigns', 'VIEW')
   @Get('greeting-card-quota')
   getGreetingCardQuota(@CurrentUser() user: CrmAuthUser) {
     return this.events.getGreetingCardQuota(user);
   }
 
+  @RequirePermission('campaigns', 'VIEW')
   @Get('greeting-cards')
-  listSavedGreetingCards() {
-    return this.events.listSavedGreetingCards();
+  listSavedGreetingCards(
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.events.listSavedGreetingCards(
+      limit !== undefined ? Number(limit) : undefined,
+      offset !== undefined ? Number(offset) : undefined,
+    );
   }
 
+  @RequirePermission('campaigns', 'VIEW')
   @Post('greeting-card-concepts')
   pitchGreetingCardConcepts(
+    @CurrentUser() user: CrmAuthUser,
     @Body()
     body: {
       eventTitle: string;
@@ -56,9 +68,10 @@ export class EventsController {
       customNote?: string;
     },
   ) {
-    return this.events.pitchGreetingCardConcepts(body);
+    return this.events.pitchGreetingCardConcepts(user, body);
   }
 
+  @RequirePermission('campaigns', 'VIEW')
   @Post('generate-greeting-card')
   generateGreetingCard(
     @CurrentUser() user: CrmAuthUser,

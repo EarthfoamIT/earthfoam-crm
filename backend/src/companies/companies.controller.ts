@@ -125,7 +125,7 @@ export class CompaniesController {
     return this.companies.dismissAiProspect(user, body);
   }
 
-  @RequirePermission('companies', 'VIEW')
+  @RequirePermission('companies', 'EDIT')
   @Delete('ai-prospects/history')
   clearAiProspectHistory(@CurrentUser() user: CrmAuthUser) {
     return this.companies.clearAiProspectHistory(user);
@@ -134,9 +134,10 @@ export class CompaniesController {
   @RequirePermission('companies', 'VIEW')
   @Post('ai-prospects/deep-dive')
   deepDiveAiProspect(
+    @CurrentUser() user: CrmAuthUser,
     @Body() body: { name: string; website?: string; country?: string; summary?: string },
   ) {
-    return this.companies.deepDiveAiProspect(body);
+    return this.companies.deepDiveAiProspect(user, body);
   }
 
   @RequirePermission('companies', 'VIEW')

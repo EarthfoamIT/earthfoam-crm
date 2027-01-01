@@ -10,6 +10,7 @@ import {
   parseUserPermissions,
   splitCsv,
 } from '../common/visibility.util';
+import { reserveDailyTextAiQuota } from '../common/ai-quota.util';
 
 @Injectable()
 export class AdminService {
@@ -1287,19 +1288,33 @@ ${JSON.stringify(metrics)}`;
       model,
     )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.25,
-          responseMimeType: 'application/json',
-        },
-      }),
-    });
+    const quotaSlot = await reserveDailyTextAiQuota(
+      this.db,
+      user,
+      'DASHBOARD_BRIEF',
+      division ? `div-${division}` : null,
+    );
+
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.25,
+            responseMimeType: 'application/json',
+          },
+        }),
+      });
+    } catch (err) {
+      await quotaSlot.release();
+      throw err;
+    }
 
     if (!res.ok) {
+      await quotaSlot.release();
       const errText = await res.text().catch(() => '');
       throw new BadRequestException(
         `Gemini API request failed (${res.status}): ${errText.slice(0, 200)}`,
@@ -1666,7 +1681,37 @@ ${JSON.stringify(metrics)}`;
         ];
         const params: any[] = [];
 
-        if (!isAdmin || filters?.assigned_to_me) {
+        if (filters?.assigned_to_me) {
+          clauses.push(`(a.assigned_to = ? OR a.created_by = ?)`);
+          params.push(user.id, user.id);
+        } else if (user.role === 'SUPER_ADMIN') {
+          if (division) {
+            clauses.push(`(c.erp_company_id = ? OR (c.id IS NULL AND u.erp_company_id = ?))`);
+            params.push(division, division);
+          }
+        } else if (user.role === 'DIVISION_ADMIN') {
+          const divId = Number(user.erp_company_id ?? 3);
+          clauses.push(`(c.erp_company_id = ? OR (c.id IS NULL AND u.erp_company_id = ?))`);
+          params.push(divId, divId);
+        } else if (
+          user.role === 'MANAGER' &&
+          Array.isArray(user.teamIds) &&
+          user.teamIds.length > 0
+        ) {
+          const teamIds = user.teamIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+          if (teamIds.length > 0) {
+            const placeholders = teamIds.map(() => '?').join(',');
+            clauses.push(`(a.assigned_to = ? OR a.created_by = ? OR EXISTS (
+              SELECT 1 FROM crm_team_members tm
+              WHERE tm.team_id IN (${placeholders})
+                AND tm.user_id IN (a.assigned_to, a.created_by)
+            ))`);
+            params.push(user.id, user.id, ...teamIds);
+          } else {
+            clauses.push(`(a.assigned_to = ? OR a.created_by = ?)`);
+            params.push(user.id, user.id);
+          }
+        } else {
           clauses.push(`(a.assigned_to = ? OR a.created_by = ?)`);
           params.push(user.id, user.id);
         }
@@ -1835,11 +1880,23 @@ Return JSON ONLY:
 
 ${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}User question: ${question}`;
 
-    const plan = await this.callGeminiJson<{
+    const quotaSlot = await reserveDailyTextAiQuota(this.db, user, 'COPILOT', question.slice(0, 120));
+
+    let plan: {
       unsupported?: boolean;
       unsupported_topic?: string | null;
       queries?: Array<{ tool: string; filters?: Record<string, any> }>;
-    }>(plannerPrompt, 0.1);
+    };
+    try {
+      plan = await this.callGeminiJson<{
+        unsupported?: boolean;
+        unsupported_topic?: string | null;
+        queries?: Array<{ tool: string; filters?: Record<string, any> }>;
+      }>(plannerPrompt, 0.1);
+    } catch (err) {
+      await quotaSlot.release();
+      throw err;
+    }
 
     const allowedTools = new Set([
       'companies',
@@ -1943,7 +2000,13 @@ ${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}User question:
 Retrieved CRM data:
 ${JSON.stringify(toolResults)}`;
 
-    const synthesized = await this.callGeminiJson<any>(synthPrompt, 0.2);
+    let synthesized: any;
+    try {
+      synthesized = await this.callGeminiJson<any>(synthPrompt, 0.2);
+    } catch (err) {
+      await quotaSlot.release();
+      throw err;
+    }
 
     const headline = String(
       synthesized?.headline || synthesized?.answer || 'Here is what I found in your CRM.',

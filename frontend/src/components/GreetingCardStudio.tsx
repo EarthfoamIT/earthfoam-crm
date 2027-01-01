@@ -264,6 +264,9 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   const [quota, setQuota] = useState<QuotaInfo | null>(null);
   const [savedCards, setSavedCards] = useState<SavedCardItem[]>([]);
   const [galleryLoading, setGalleryLoading] = useState(false);
+  const [galleryLoadingMore, setGalleryLoadingMore] = useState(false);
+  const [galleryHasMore, setGalleryHasMore] = useState(false);
+  const [galleryTotal, setGalleryTotal] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [attachedId, setAttachedId] = useState<string | null>(null);
 
@@ -271,10 +274,16 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
   const blackLogoRef = useRef<HTMLImageElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
-  const loadSavedGallery = async () => {
-    setGalleryLoading(true);
+  const loadSavedGallery = async (offset = 0, append = false) => {
+    if (append) {
+      setGalleryLoadingMore(true);
+    } else {
+      setGalleryLoading(true);
+    }
     try {
-      const res = await api.get('/events/greeting-cards');
+      const res = await api.get('/events/greeting-cards', {
+        params: { limit: 8, offset },
+      });
       const rawCards: SavedCardItem[] = res.data?.cards || [];
       const framedCards = await Promise.all(
         rawCards.map(async (c) => ({
@@ -289,11 +298,17 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
           ),
         })),
       );
-      setSavedCards(framedCards);
+      setSavedCards((prev) => (append ? [...prev, ...framedCards] : framedCards));
+      setGalleryHasMore(Boolean(res.data?.has_more));
+      setGalleryTotal(Number(res.data?.total || 0));
     } catch {
       // ignore gallery load errors
     } finally {
-      setGalleryLoading(false);
+      if (append) {
+        setGalleryLoadingMore(false);
+      } else {
+        setGalleryLoading(false);
+      }
     }
   };
 
@@ -622,6 +637,7 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
               </p>
             </div>
           ) : (
+            <>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {savedCards.map((card) => (
                 <div
@@ -718,6 +734,21 @@ export const GreetingCardStudio: React.FC<GreetingCardStudioProps> = ({
                 </div>
               ))}
             </div>
+            {galleryHasMore ? (
+              <div className="pt-2 flex justify-center">
+                <Button
+                  variant="outlined"
+                  size="sm"
+                  disabled={galleryLoadingMore}
+                  onClick={() => void loadSavedGallery(savedCards.length, true)}
+                >
+                  {galleryLoadingMore
+                    ? 'Loading...'
+                    : `Load more (${savedCards.length}/${galleryTotal})`}
+                </Button>
+              </div>
+            ) : null}
+            </>
           )}
         </div>
       ) : (
