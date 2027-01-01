@@ -968,11 +968,6 @@ export class CompaniesService {
         const parsedEmails = rawEmails.filter((em) => !isInternalStaffEmail(em, crmUserEmails));
         const { valid: parsedDomains } = sanitizeEmailDomains(parsedEmails.join(','));
 
-        // Skip creating a brand-new company if ERP only lists internal staff / CRM user emails
-        if (!existing?.[0] && rawEmails.length > 0 && parsedEmails.length === 0) {
-          continue;
-        }
-
         let companyId: number;
         if (existing?.[0]) {
           companyId = Number(existing[0].id);
@@ -1621,9 +1616,6 @@ export class CompaniesService {
         );
         isStaffEmail = Boolean(userRows?.[0]);
       }
-    }
-    if (isStaffEmail && !existing?.[0]) {
-      return { skipped: true, reason: 'internal-staff-email' };
     }
     const contactEmail = isStaffEmail ? null : email;
     const domain =

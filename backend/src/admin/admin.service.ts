@@ -1321,7 +1321,13 @@ ${JSON.stringify(metrics)}`;
       );
     }
 
-    const json = (await res.json()) as any;
+    let json: any;
+    try {
+      json = await res.json();
+    } catch (err) {
+      await quotaSlot.release();
+      throw err;
+    }
     const rawText: string =
       json?.candidates?.[0]?.content?.parts
         ?.map((p: any) => p?.text || '')
@@ -1336,6 +1342,7 @@ ${JSON.stringify(metrics)}`;
 
     const parsed = this.safeJsonParse<any>(cleaned, null);
     if (!parsed || typeof parsed !== 'object') {
+      await quotaSlot.release();
       throw new BadRequestException('AI returned an unexpected format. Please try refreshing.');
     }
 
