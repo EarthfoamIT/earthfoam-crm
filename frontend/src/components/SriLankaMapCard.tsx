@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { geoMercator, geoPath } from 'd3-geo';
 import sriLankaDistrictsGeo from '@/data/sriLankaDistrictsGeo.json';
+import sriLankaProvincesGeo from '@/data/sriLankaProvincesGeo.json';
 import { Card, StatusChip } from '@/components/ui';
 import { colors } from '@/theme/tokens';
 
@@ -70,7 +71,8 @@ export const SriLankaMapCard: React.FC<SriLankaMapCardProps> = ({
     district?: string;
   } | null>(null);
 
-  const features = (sriLankaDistrictsGeo as any).features || [];
+  const districtFeatures = (sriLankaDistrictsGeo as any).features || [];
+  const provinceFeatures = (sriLankaProvincesGeo as any).features || [];
 
   const { projection, pathGen } = useMemo(() => {
     const proj = geoMercator().fitExtent(
@@ -78,7 +80,7 @@ export const SriLankaMapCard: React.FC<SriLankaMapCardProps> = ({
         [28, 14],
         [332, 386],
       ],
-      sriLankaDistrictsGeo as any,
+      sriLankaProvincesGeo as any,
     );
     return { projection: proj, pathGen: geoPath().projection(proj) };
   }, []);
@@ -205,45 +207,71 @@ export const SriLankaMapCard: React.FC<SriLankaMapCardProps> = ({
     >
       <div className="relative rounded-lg overflow-hidden bg-surface-subtle/40">
         <svg viewBox="0 0 360 400" className="w-full h-auto max-h-[340px] mx-auto block">
-          {features.map((f: any) => {
-            const distName = String(f.properties?.district || '');
-            const provName = String(f.properties?.province || '');
-            const row =
-              level === 'province'
-                ? provinceMap.get(provName.toLowerCase())
-                : districtMap.get(distName.toLowerCase());
+          {level === 'district'
+            ? districtFeatures.map((f: any) => {
+                const distName = String(f.properties?.district || '');
+                const provName = String(f.properties?.province || '');
+                const row = districtMap.get(distName.toLowerCase());
 
-            return (
-              <path
-                key={distName}
-                d={pathGen(f) || ''}
-                fill={getPolygonFill(distName, provName)}
-                stroke="#FFFFFF"
-                strokeWidth={level === 'province' && hovered?.province === provName ? 1.4 : 0.8}
-                className={level !== 'city' ? 'cursor-pointer transition-colors' : ''}
-                onMouseEnter={() => {
-                  if (level === 'city') return;
-                  setHovered({
-                    title: level === 'province' ? `${provName} Province` : `${distName} District`,
-                    subtitle: level === 'district' ? `${provName} Province` : undefined,
-                    company_count: Number(row?.company_count || 0),
-                    current_count: Number(row?.current_count || 0),
-                    potential_count: Number(row?.potential_count || 0),
-                    open_opp_usd: Number(row?.open_opp_usd || 0),
-                    province: provName,
-                    district: distName,
-                  });
-                }}
-                onMouseLeave={() => {
-                  if (level !== 'city') setHovered(null);
-                }}
-                onClick={() => {
-                  if (level === 'province' && provName) onSelectProvince(provName);
-                  else if (level === 'district' && distName) onSelectDistrict(distName);
-                }}
-              />
-            );
-          })}
+                return (
+                  <path
+                    key={distName}
+                    d={pathGen(f) || ''}
+                    fill={getPolygonFill(distName, provName)}
+                    stroke="#FFFFFF"
+                    strokeWidth={0.8}
+                    className="cursor-pointer transition-colors"
+                    onMouseEnter={() => {
+                      setHovered({
+                        title: `${distName} District`,
+                        subtitle: `${provName} Province`,
+                        company_count: Number(row?.company_count || 0),
+                        current_count: Number(row?.current_count || 0),
+                        potential_count: Number(row?.potential_count || 0),
+                        open_opp_usd: Number(row?.open_opp_usd || 0),
+                        province: provName,
+                        district: distName,
+                      });
+                    }}
+                    onMouseLeave={() => setHovered(null)}
+                    onClick={() => {
+                      if (distName) onSelectDistrict(distName);
+                    }}
+                  />
+                );
+              })
+            : provinceFeatures.map((f: any) => {
+                const provName = String(f.properties?.province || '');
+                const row = provinceMap.get(provName.toLowerCase());
+
+                return (
+                  <path
+                    key={provName}
+                    d={pathGen(f) || ''}
+                    fill={getPolygonFill('', provName)}
+                    stroke="#FFFFFF"
+                    strokeWidth={level === 'province' && hovered?.province === provName ? 1.5 : 1}
+                    className={level === 'province' ? 'cursor-pointer transition-colors' : ''}
+                    onMouseEnter={() => {
+                      if (level !== 'province') return;
+                      setHovered({
+                        title: `${provName} Province`,
+                        company_count: Number(row?.company_count || 0),
+                        current_count: Number(row?.current_count || 0),
+                        potential_count: Number(row?.potential_count || 0),
+                        open_opp_usd: Number(row?.open_opp_usd || 0),
+                        province: provName,
+                      });
+                    }}
+                    onMouseLeave={() => {
+                      if (level === 'province') setHovered(null);
+                    }}
+                    onClick={() => {
+                      if (level === 'province' && provName) onSelectProvince(provName);
+                    }}
+                  />
+                );
+              })}
 
           {level === 'city'
             ? cityPins.map((pin) => {
