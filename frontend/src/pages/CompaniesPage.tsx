@@ -1002,7 +1002,25 @@ export const CompaniesPage: React.FC = () => {
                 </Button>
               ) : null}
               {canEditCompanies ? (
-                <Button variant="outlined" size="sm" onClick={() => setEditMode((v) => !v)}>
+                <Button
+                  variant="outlined"
+                  size="sm"
+                  onClick={() => {
+                    if (editMode && detail?.company) {
+                      setEditForm({
+                        ...detail.company,
+                        shared_team_ids: (detail.access || [])
+                          .filter((a: any) => a.team_id)
+                          .map((a: any) => String(a.team_id)),
+                        shared_user_ids: (detail.access || [])
+                          .filter((a: any) => a.user_id)
+                          .map((a: any) => String(a.user_id)),
+                      });
+                      setFormError('');
+                    }
+                    setEditMode((v) => !v);
+                  }}
+                >
                   <Edit3 className="w-3.5 h-3.5" />
                   {editMode ? 'Cancel' : 'Edit'}
                 </Button>

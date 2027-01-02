@@ -4,15 +4,18 @@ import {
   CrmAuthUser,
   buildCompanyVisibilityWhere,
   emailPrivacySql,
+  sanitizeHttpUrl,
   splitCsv,
 } from '../common/visibility.util';
 
-function sanitizeHttpUrl(raw?: string | null): string | null {
-  const s = String(raw || '').trim();
+function parseStrictHttpUrl(raw: unknown, label: string): string | null {
+  const s = String(raw ?? '').trim();
   if (!s) return null;
-  if (/^https?:\/\//i.test(s)) return s;
-  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(s)) return `https://${s}`;
-  return null;
+  const parsed = sanitizeHttpUrl(s);
+  if (!parsed) {
+    throw new BadRequestException(`${label} must be a valid http(s) URL.`);
+  }
+  return parsed;
 }
 
 function levenshteinDist(a: string, b: string): number {
@@ -285,7 +288,7 @@ export class ContactsService {
     const email = body?.email ? String(body.email).trim().toLowerCase() : null;
     const phone = body?.phone ? String(body.phone).trim() : null;
     const whatsappNumber = body?.whatsapp_number ? String(body.whatsapp_number).trim() : null;
-    const linkedin = sanitizeHttpUrl(body?.linkedin);
+    const linkedin = parseStrictHttpUrl(body?.linkedin, 'LinkedIn');
 
     if (!email && !phone && !whatsappNumber) {
       throw new BadRequestException('Either an email address, phone number, or WhatsApp number is required.');
@@ -439,6 +442,20 @@ export class ContactsService {
       await this.assertUniqueContactEmailAcrossCompanies(nextEmail, nextCompanyId, id);
     }
 
+    const nextPhone =
+      body.phone !== undefined ? (body.phone ? String(body.phone).trim() : null) : current.phone;
+    const nextWhatsapp =
+      body.whatsapp_number !== undefined
+        ? body.whatsapp_number
+          ? String(body.whatsapp_number).trim()
+          : null
+        : current.whatsapp_number;
+    if (!nextEmailNorm && !String(nextPhone || '').trim() && !String(nextWhatsapp || '').trim()) {
+      throw new BadRequestException(
+        'A contact must have at least an email address, phone number, or WhatsApp number.',
+      );
+    }
+
     const fields: string[] = [];
     const params: any[] = [];
 
@@ -464,7 +481,7 @@ export class ContactsService {
     }
     if (body.linkedin !== undefined) {
       fields.push('linkedin = ?');
-      params.push(sanitizeHttpUrl(body.linkedin));
+      params.push(parseStrictHttpUrl(body.linkedin, 'LinkedIn'));
     }
     for (const fk of ['company_id', 'owner_id']) {
       if (body[fk] !== undefined) {

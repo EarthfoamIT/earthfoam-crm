@@ -185,6 +185,13 @@ async function main() {
   console.log(`Mapped ${erpUserToMailAccId.size} ERP user(s) to CRM mail accounts.`);
 
   // 2. Build company/contact matching indexes from CRM DB
+  const [privateRows] = await crmConn.query(
+    `SELECT DISTINCT company_id, thread_key FROM crm_emails WHERE is_private = 1 AND company_id IS NOT NULL`,
+  );
+  const privateThreads = new Set(
+    privateRows.map((r) => `${r.company_id}|${r.thread_key}`),
+  );
+
   const [companies] = await crmConn.query(
     `SELECT id, erp_customer_id, email_domains FROM crm_companies WHERE deleted_at IS NULL`,
   );
@@ -341,12 +348,13 @@ async function main() {
       const ccEmails = ccAddrs.join(', ') || null;
       const sentAt = m.email_date ? new Date(m.email_date) : new Date();
       const hasAtt = String(m.has_attachments || '').toUpperCase() === 'Y' ? 1 : 0;
+      const isPrivate = privateThreads.has(`${companyId}|${threadKey}`) ? 1 : 0;
 
       const [res] = await crmConn.execute(
         `INSERT IGNORE INTO crm_emails
           (rfc_message_id, thread_key, company_id, contact_id, mail_account_id, direction,
-           from_email, to_emails, cc_emails, subject, snippet, body_text, has_attachments, sent_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           from_email, to_emails, cc_emails, subject, snippet, body_text, has_attachments, is_private, sent_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           rfcKey,
           threadKey,
@@ -361,6 +369,7 @@ async function main() {
           snippet,
           bodyText || null,
           hasAtt,
+          isPrivate,
           Number.isNaN(sentAt.getTime()) ? new Date() : sentAt,
         ],
       );

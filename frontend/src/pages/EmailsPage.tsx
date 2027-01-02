@@ -65,6 +65,9 @@ export const EmailsPage: React.FC = () => {
 
   const [companyId, setCompanyId] = useState<string>(() => searchParams.get('companyId') || '');
   const [repId, setRepId] = useState<string>(() => searchParams.get('repId') || '');
+  const [ownerRepId, setOwnerRepId] = useState<string>(() => searchParams.get('ownerRepId') || '');
+  const [minAgeHours, setMinAgeHours] = useState<string>(() => searchParams.get('minAgeHours') || '');
+  const [windowDays, setWindowDays] = useState<string>(() => searchParams.get('windowDays') || '');
   const [search, setSearch] = useState(() => searchParams.get('q') || '');
   const [debouncedSearch, setDebouncedSearch] = useState(() => searchParams.get('q') || '');
   const [onlyPinned, setOnlyPinned] = useState(false);
@@ -88,10 +91,16 @@ export const EmailsPage: React.FC = () => {
     const cid = searchParams.get('companyId');
     const q = searchParams.get('q');
     const rid = searchParams.get('repId');
+    const orid = searchParams.get('ownerRepId');
+    const age = searchParams.get('minAgeHours');
+    const win = searchParams.get('windowDays');
     const unans = searchParams.get('unanswered');
     if (cid !== null) setCompanyId(cid);
     if (q !== null) setSearch(q);
     if (rid !== null) setRepId(rid);
+    if (orid !== null) setOwnerRepId(orid);
+    if (age !== null) setMinAgeHours(age);
+    if (win !== null) setWindowDays(win);
     if (unans !== null) setOnlyUnanswered(unans === '1');
   }, [searchParams]);
 
@@ -118,6 +127,9 @@ export const EmailsPage: React.FC = () => {
       division,
       companyId,
       repId,
+      ownerRepId,
+      minAgeHours,
+      windowDays,
       debouncedSearch,
       onlyPinned,
       onlyAttachments,
@@ -132,11 +144,16 @@ export const EmailsPage: React.FC = () => {
       });
       if (division) p.set('division', String(division));
       if (companyId) p.set('companyId', companyId);
-      if (repId) p.set('repId', repId);
+      if (ownerRepId) p.set('ownerRepId', ownerRepId);
+      else if (repId) p.set('repId', repId);
       if (debouncedSearch) p.set('search', debouncedSearch);
       if (onlyPinned) p.set('onlyPinned', 'true');
       if (onlyAttachments) p.set('onlyAttachments', 'true');
-      if (onlyUnanswered) p.set('onlyUnanswered', 'true');
+      if (onlyUnanswered) {
+        p.set('onlyUnanswered', 'true');
+        if (minAgeHours) p.set('minAgeHours', minAgeHours);
+        if (windowDays) p.set('windowDays', windowDays);
+      }
       return (await api.get(`/companies/emails?${p.toString()}`)).data;
     },
     getNextPageParam: (lastPage: any) => (lastPage?.hasMore ? lastPage.nextOffset : undefined),
@@ -386,8 +403,13 @@ export const EmailsPage: React.FC = () => {
             className="w-56"
           />
           <select
-            value={repId}
-            onChange={(e) => setRepId(e.target.value)}
+            value={ownerRepId || repId}
+            onChange={(e) => {
+              setOwnerRepId('');
+              setMinAgeHours('');
+              setWindowDays('');
+              setRepId(e.target.value);
+            }}
             className="h-7 rounded-full border border-border bg-white px-2.5 text-xs text-body"
           >
             <option value="">All Reps</option>
@@ -408,7 +430,16 @@ export const EmailsPage: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={() => setOnlyUnanswered((v) => !v)}
+            onClick={() => {
+              setOnlyUnanswered((v) => {
+                if (v) {
+                  setOwnerRepId('');
+                  setMinAgeHours('');
+                  setWindowDays('');
+                }
+                return !v;
+              });
+            }}
             className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full font-semibold border transition-colors ${
               onlyUnanswered
                 ? 'bg-[#FEE2E2] border-[#EF4444] text-[#991B1B]'

@@ -12,17 +12,20 @@ import {
   isInternalStaffEmail,
   normalizeCompanyName,
   sanitizeEmailDomains,
+  sanitizeHttpUrl,
   splitCsv,
 } from '../common/visibility.util';
 import { reserveDailyTextAiQuota } from '../common/ai-quota.util';
 import { resolveSriLankaLocation } from '../common/sri-lanka-geo.util';
 
-function sanitizeHttpUrl(raw?: string | null): string | null {
-  const s = String(raw || '').trim();
+function parseStrictHttpUrl(raw: unknown, label: string): string | null {
+  const s = String(raw ?? '').trim();
   if (!s) return null;
-  if (/^https?:\/\//i.test(s)) return s;
-  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(s)) return `https://${s}`;
-  return null;
+  const parsed = sanitizeHttpUrl(s);
+  if (!parsed) {
+    throw new BadRequestException(`${label} must be a valid http(s) URL.`);
+  }
+  return parsed;
 }
 
 function levenshtein(a: string, b: string): number {
@@ -448,7 +451,11 @@ export class CompaniesService {
       clauses.push('e.company_id = ?');
       params.push(Number(query.companyId));
     }
-    if (query.repId) {
+    if (query.ownerRepId) {
+      const ownerId = Number(query.ownerRepId);
+      clauses.push('(c.sales_person_id = ? OR c.account_holder_id = ?)');
+      params.push(ownerId, ownerId);
+    } else if (query.repId) {
       clauses.push('ma.user_id = ?');
       params.push(Number(query.repId));
     } else if (query.repName) {
@@ -466,12 +473,18 @@ export class CompaniesService {
       clauses.push('e.has_attachments = 1');
     }
     if (query.onlyUnanswered === 'true') {
+      const minAgeHours = query.minAgeHours ? Math.max(0, Number(query.minAgeHours)) : 0;
+      const windowDays = query.windowDays ? Math.max(0, Number(query.windowDays)) : 0;
+      const ageClause = minAgeHours > 0 ? 'AND e_last.sent_at <= DATE_SUB(NOW(), INTERVAL ? HOUR)' : '';
+      const windowClause = windowDays > 0 ? 'AND e_last.sent_at >= DATE_SUB(NOW(), INTERVAL ? DAY)' : '';
       clauses.push(`EXISTS (
         SELECT 1 FROM crm_emails e_last
         WHERE e_last.company_id = e.company_id
           AND e_last.thread_key = e.thread_key
           AND ${emailPrivacySql(user, 'e_last')}
           AND e_last.direction = 'INBOUND'
+          ${ageClause}
+          ${windowClause}
           AND NOT EXISTS (
             SELECT 1 FROM crm_emails e_newer
             WHERE e_newer.company_id = e.company_id
@@ -480,6 +493,8 @@ export class CompaniesService {
               AND (e_newer.sent_at > e_last.sent_at OR (e_newer.sent_at = e_last.sent_at AND e_newer.id > e_last.id))
           )
       )`);
+      if (minAgeHours > 0) params.push(minAgeHours);
+      if (windowDays > 0) params.push(windowDays);
     }
     if (query.search) {
       const q = `%${query.search.trim()}%`;
@@ -669,7 +684,8 @@ export class CompaniesService {
     const finalCity = body?.city ? String(body.city).trim() : slLoc.city;
     const finalDistrict = body?.district ? String(body.district).trim() : slLoc.district;
     const finalProvince = body?.province ? String(body.province).trim() : slLoc.province;
-    const companyLinkedin = sanitizeHttpUrl(body?.linkedin);
+    const companyWebsite = parseStrictHttpUrl(body?.website, 'Website');
+    const companyLinkedin = parseStrictHttpUrl(body?.linkedin, 'LinkedIn');
     const customerCategory = body?.customer_category ? String(body.customer_category).trim().slice(0, 150) : null;
     const brandName = body?.brand_name ? String(body.brand_name).trim().slice(0, 150) : null;
     const salesPersonId = body?.sales_person_id ? Number(body.sales_person_id) : user.id;
@@ -698,7 +714,7 @@ export class CompaniesService {
           country,
           region,
           subregion,
-          sanitizeHttpUrl(body?.website),
+          companyWebsite,
           companyLinkedin,
           emailDomains || null,
           salesPersonId,
@@ -771,7 +787,7 @@ export class CompaniesService {
         const em = pc?.email ? String(pc.email).trim().toLowerCase() : null;
         const ph = pc?.phone ? String(pc.phone).trim() : null;
         const wa = pc?.whatsapp_number ? String(pc.whatsapp_number).trim() : null;
-        const li = sanitizeHttpUrl(pc?.linkedin);
+        const li = parseStrictHttpUrl(pc?.linkedin, `LinkedIn for "${fullName}"`);
         if (!em && !ph && !wa) {
           throw new BadRequestException(
             `Contact "${fullName}" requires either an email address, phone number, or WhatsApp number.`,
@@ -822,9 +838,22 @@ export class CompaniesService {
       fields.push('name = ?', 'normalized_name = ?');
       params.push(name, normalizeCompanyName(name));
     }
+    const enumRules: Record<string, string[]> = {
+      customer_type: ['POTENTIAL', 'SAMPLE', 'CURRENT', 'INACTIVE', 'CLOSED'],
+      account_kind: ['BUSINESS', 'INDIVIDUAL'],
+      visibility: ['ALL', 'TEAM', 'PRIVATE'],
+    };
+    for (const [col, allowed] of Object.entries(enumRules)) {
+      if (body[col] !== undefined) {
+        const cleaned = String(body[col] ?? '').trim().toUpperCase();
+        if (!allowed.includes(cleaned)) {
+          throw new BadRequestException(`Invalid ${col}: must be one of ${allowed.join(', ')}.`);
+        }
+        fields.push(`${col} = ?`);
+        params.push(cleaned);
+      }
+    }
     for (const col of [
-      'customer_type',
-      'account_kind',
       'customer_category',
       'brand_name',
       'address',
@@ -834,7 +863,6 @@ export class CompaniesService {
       'country',
       'region',
       'subregion',
-      'visibility',
       'lead_source',
       'notes',
     ]) {
@@ -845,11 +873,11 @@ export class CompaniesService {
     }
     if (body.website !== undefined) {
       fields.push('website = ?');
-      params.push(sanitizeHttpUrl(body.website));
+      params.push(parseStrictHttpUrl(body.website, 'Website'));
     }
     if (body.linkedin !== undefined) {
       fields.push('linkedin = ?');
-      params.push(sanitizeHttpUrl(body.linkedin));
+      params.push(parseStrictHttpUrl(body.linkedin, 'LinkedIn'));
     }
     if (
       body.city !== undefined &&

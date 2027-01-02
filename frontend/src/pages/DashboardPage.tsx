@@ -280,7 +280,11 @@ export const DashboardPage: React.FC = () => {
                       {Number(r.unanswered_emails || 0) > 0 ? (
                         <button
                           type="button"
-                          onClick={() => navigate(`/emails?repId=${r.user_id}&unanswered=1`)}
+                          onClick={() =>
+                            navigate(
+                              `/emails?ownerRepId=${r.user_id}&unanswered=1&minAgeHours=48&windowDays=30`,
+                            )
+                          }
                           className="inline-flex px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E] font-bold hover:opacity-85"
                         >
                           {r.unanswered_emails}

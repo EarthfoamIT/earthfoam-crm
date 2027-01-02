@@ -89,8 +89,15 @@ export const INTERNAL_STAFF_DOMAINS = new Set([
   'earthfoam.com',
   'earthfoam.lk',
   'hexagonasia.com',
-  'sltnet.lk',
 ]);
+
+export function sanitizeHttpUrl(raw?: string | null): string | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(s)) return `https://${s}`;
+  return null;
+}
 
 export function isInternalStaffEmail(
   email: string | null | undefined,

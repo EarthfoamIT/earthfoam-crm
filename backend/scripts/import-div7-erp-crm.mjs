@@ -230,21 +230,22 @@ async function main() {
           ? 'INDIVIDUAL'
           : 'BUSINESS';
         const country = c.country ? String(c.country).trim() : 'Sri Lanka';
-        const notes = [c.customer_category, c.brand_name, c.notes]
-          .map((x) => (x ? String(x).trim() : ''))
-          .filter(Boolean)
-          .join(' · ') || null;
+        const category = c.customer_category ? String(c.customer_category).trim().slice(0, 150) : null;
+        const brand = c.brand_name ? String(c.brand_name).trim().slice(0, 150) : null;
+        const notes = c.notes ? String(c.notes).trim() : null;
 
         if (APPLY) {
           const [ins] = await crmConn.execute(
             `INSERT INTO crm_companies
-              (erp_company_id, name, normalized_name, customer_type, account_kind,
+              (erp_company_id, name, normalized_name, customer_type, account_kind, customer_category, brand_name,
                address, country, region, website, email_domains, team_id, visibility, lead_source, notes)
-             VALUES (7, ?, ?, 'POTENTIAL', ?, ?, ?, 'Asia', ?, ?, ?, 'TEAM', ?, ?)`,
+             VALUES (7, ?, ?, 'POTENTIAL', ?, ?, ?, ?, ?, 'Asia', ?, ?, ?, 'TEAM', ?, ?)`,
             [
               name.slice(0, 255),
               norm.slice(0, 255),
               inferredKind,
+              category,
+              brand,
               c.address ? String(c.address).trim() : null,
               country.slice(0, 100),
               website ? website.slice(0, 255) : null,

@@ -1159,15 +1159,16 @@ export class AdminService {
       [cacheKey],
     );
 
+    const liveMetrics = await this.collectDashboardBriefMetrics(user, isAdmin, division);
+
     const row = rows?.[0];
     if (!row) {
-      const metrics = await this.collectDashboardBriefMetrics(user, isAdmin, division);
       return {
         cached: false,
         mode,
         generated_at: null,
         model: null,
-        metrics,
+        metrics: liveMetrics,
         brief: null,
       };
     }
@@ -1177,7 +1178,7 @@ export class AdminService {
       mode: row.mode || mode,
       generated_at: row.created_at,
       model: row.model || null,
-      metrics: this.safeJsonParse(row.metrics_json, null),
+      metrics: liveMetrics,
       brief: this.safeJsonParse(row.brief_json, null),
     };
   }

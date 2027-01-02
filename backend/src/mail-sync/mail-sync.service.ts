@@ -171,6 +171,15 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
     private readonly config: ConfigService,
   ) {}
 
+  private async isThreadPrivate(companyId: number, threadKey: string): Promise<number> {
+    if (!companyId || !threadKey) return 0;
+    const rows = await this.db.query<any[]>(
+      `SELECT 1 FROM crm_emails WHERE company_id = ? AND thread_key = ? AND is_private = 1 LIMIT 1`,
+      [companyId, threadKey],
+    );
+    return rows?.[0] ? 1 : 0;
+  }
+
   onModuleInit() {
     this.syncTimer = setInterval(() => {
       this.syncAllActiveAccounts().catch((err) =>
@@ -781,12 +790,13 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
           refsRaw,
           inReplyToRaw,
         );
+        const isPrivate = await this.isThreadPrivate(match.companyId, sharedThreadKey);
 
         const res: any = await this.db.execute(
           `INSERT IGNORE INTO crm_emails
             (rfc_message_id, thread_key, company_id, contact_id, mail_account_id, direction,
-             from_email, to_emails, cc_emails, subject, snippet, body_text, has_attachments, sent_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             from_email, to_emails, cc_emails, subject, snippet, body_text, has_attachments, is_private, sent_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             rfcId.slice(0, 480),
             sharedThreadKey,
@@ -801,6 +811,7 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
             snippet,
             bodyText || null,
             attachments.length > 0 ? 1 : 0,
+            isPrivate,
             Number.isNaN(sentAt.getTime()) ? new Date() : sentAt,
           ],
         );
@@ -957,13 +968,14 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
                 rootReference,
                 env?.inReplyTo,
               );
+              const isPrivate = await this.isThreadPrivate(match.companyId, imapThreadKey);
               const snippet = extractCleanSnippet(bodyText, env?.subject || '');
 
               const res: any = await this.db.execute(
                 `INSERT IGNORE INTO crm_emails
                   (rfc_message_id, thread_key, company_id, contact_id, mail_account_id, direction,
-                   from_email, to_emails, cc_emails, subject, snippet, body_text, has_attachments, sent_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                   from_email, to_emails, cc_emails, subject, snippet, body_text, has_attachments, is_private, sent_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                   rfcId,
                   imapThreadKey,
@@ -978,6 +990,7 @@ export class MailSyncService implements OnModuleInit, OnModuleDestroy {
                   snippet,
                   bodyText || null,
                   imapAttachments.length > 0 ? 1 : 0,
+                  isPrivate,
                   env?.date ? new Date(env.date) : new Date(),
                 ],
               );
