@@ -65,6 +65,8 @@ export const SettingsPage: React.FC = () => {
   const [editUserTab, setEditUserTab] = useState<'profile' | 'access'>('profile');
   const [inviteTab, setInviteTab] = useState<'profile' | 'access'>('profile');
   const [editUserError, setEditUserError] = useState<string | null>(null);
+  const [userActionBusy, setUserActionBusy] = useState<'resend' | 'reset' | null>(null);
+  const [userActionMsg, setUserActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [teamModal, setTeamModal] = useState<any | null>(null);
   const [membersTeam, setMembersTeam] = useState<any | null>(null);
   const [addMemberUserId, setAddMemberUserId] = useState('');
@@ -335,8 +337,9 @@ export const SettingsPage: React.FC = () => {
     e.preventDefault();
     setSaving(true);
     try {
-      await api.post('/users', {
-        ...inviteForm,
+      const { password: _unused, ...restInvite } = inviteForm;
+      const res = await api.post('/users', {
+        ...restInvite,
         managed_regions: inviteForm.managed_regions.join(','),
         managed_countries: inviteForm.managed_countries.join(','),
         team_ids: inviteForm.team_ids.map(Number),
@@ -346,13 +349,14 @@ export const SettingsPage: React.FC = () => {
             : Number(inviteForm.erp_company_id),
       });
       const loginUrl = window.location.origin + '/login';
+      const emailNote = res.data?.email_sent
+        ? `Invite email sent to ${inviteForm.email} from Earthfoam CRM (noreply@earthfoam.lk).`
+        : `User created, but email failed to send (${res.data?.email_error || 'check SMTP config'}). You can use Resend Invite once SMTP is ready.`;
       const howToLogin =
         inviteForm.auth_provider === 'GOOGLE'
-          ? 'Click "Sign in with Google" using your email address.'
-          : `Sign in with Email: ${inviteForm.email} and Password: ${inviteForm.password || '(set by admin)'}`;
-      setInviteSummary(
-        `Hi ${inviteForm.full_name},\n\nYou have been invited to Earthfoam CRM (${loginUrl}).\n${howToLogin}`,
-      );
+          ? 'They can click "Sign in with Google" using their company email.'
+          : 'A one-time temporary password was generated and emailed (they will be required to change it immediately on first login).';
+      setInviteSummary(`${emailNote}\n\nLogin URL: ${loginUrl}\n${howToLogin}`);
       setInviteCopied(false);
       qc.invalidateQueries({ queryKey: ['crm-users'] });
     } finally {
@@ -384,9 +388,6 @@ export const SettingsPage: React.FC = () => {
         team_ids: (editUser.team_ids_arr || []).map(Number),
         permissions: editUser.permissions || { ...DEFAULT_PERMISSIONS },
       };
-      if (editUser.new_password && String(editUser.new_password).trim()) {
-        payload.new_password = String(editUser.new_password).trim();
-      }
       await api.patch(`/users/${editUser.id}`, payload);
       setEditUser(null);
       qc.invalidateQueries({ queryKey: ['crm-users'] });
@@ -876,6 +877,8 @@ export const SettingsPage: React.FC = () => {
               isAdmin
                 ? (u) => {
                     setEditUserTab('profile');
+                    setEditUserError(null);
+                    setUserActionMsg(null);
                     setEditUser({
                       ...u,
                       erp_company_id: u.erp_company_id === null ? '' : String(u.erp_company_id),
@@ -1477,34 +1480,89 @@ export const SettingsPage: React.FC = () => {
                   className="w-full h-8 rounded-lg border border-border px-2.5"
                 />
               </div>
-              <div className="sm:col-span-2">
-                <label className="font-bold text-ink block mb-1">
-                  Reset Password <span className="font-normal text-muted">(optional)</span>
-                </label>
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    value={editUser.new_password || ''}
-                    onChange={(e) => setEditUser({ ...editUser, new_password: e.target.value })}
-                    placeholder="Leave blank to keep current password (min 6 chars)"
-                    className="flex-1 h-8 rounded-lg border border-border px-2.5"
-                  />
-                  <Button
-                    type="button"
-                    variant="outlined"
-                    size="sm"
-                    onClick={() => {
-                      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-                      let pwd = 'EF';
-                      for (let i = 0; i < 8; i++) {
-                        pwd += chars[Math.floor(Math.random() * chars.length)];
-                      }
-                      setEditUser({ ...editUser, new_password: pwd });
-                    }}
-                  >
-                    Generate
-                  </Button>
+              <div className="sm:col-span-2 p-2.5 rounded-lg bg-surface-subtle border border-border-subtle space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="font-bold text-ink">Onboarding &amp; Password Actions</div>
+                    <div className="text-[11px] text-muted">
+                      Sent from Earthfoam CRM (noreply@earthfoam.lk). Temp passwords require
+                      immediate change on login.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Button
+                      type="button"
+                      variant="outlined"
+                      size="sm"
+                      loading={userActionBusy === 'resend'}
+                      disabled={userActionBusy !== null}
+                      onClick={async () => {
+                        setUserActionBusy('resend');
+                        setUserActionMsg(null);
+                        try {
+                          const r = await api.post(`/users/${editUser.id}/resend-invite`);
+                          setUserActionMsg({
+                            ok: true,
+                            text: r.data?.temp_password_regenerated
+                              ? `Invite resent to ${editUser.email} with a fresh temporary password.`
+                              : `Welcome email resent to ${editUser.email}.`,
+                          });
+                        } catch (err: any) {
+                          setUserActionMsg({
+                            ok: false,
+                            text: err?.response?.data?.message || 'Failed to resend invite email.',
+                          });
+                        } finally {
+                          setUserActionBusy(null);
+                        }
+                      }}
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      Resend Invite Email
+                    </Button>
+                    {editUser.auth_provider !== 'GOOGLE' ? (
+                      <Button
+                        type="button"
+                        variant="tonal"
+                        size="sm"
+                        loading={userActionBusy === 'reset'}
+                        disabled={userActionBusy !== null}
+                        onClick={async () => {
+                          setUserActionBusy('reset');
+                          setUserActionMsg(null);
+                          try {
+                            await api.post(`/users/${editUser.id}/reset-password`);
+                            setUserActionMsg({
+                              ok: true,
+                              text: `Temporary password generated and emailed to ${editUser.email}. User must change it on next login.`,
+                            });
+                            qc.invalidateQueries({ queryKey: ['crm-users'] });
+                          } catch (err: any) {
+                            setUserActionMsg({
+                              ok: false,
+                              text: err?.response?.data?.message || 'Failed to reset password.',
+                            });
+                          } finally {
+                            setUserActionBusy(null);
+                          }
+                        }}
+                      >
+                        Reset &amp; Email Temp Password
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
+                {userActionMsg ? (
+                  <div
+                    className={`p-2 rounded-lg text-[11px] font-semibold ${
+                      userActionMsg.ok
+                        ? 'bg-[#DCFCE7] text-[#166534]'
+                        : 'bg-[#FDE8E7] text-[#B42318]'
+                    }`}
+                  >
+                    {userActionMsg.text}
+                  </div>
+                ) : null}
               </div>
               <div>
                 <label className="font-bold text-ink block mb-1">Role</label>
@@ -1893,14 +1951,12 @@ export const SettingsPage: React.FC = () => {
                 <option value="BOTH">Both</option>
               </select>
             </div>
-            <div>
-              <label className="font-bold text-ink block mb-1">Password (if Password/Both)</label>
-              <input
-                type="password"
-                value={inviteForm.password}
-                onChange={(e) => setInviteForm({ ...inviteForm, password: e.target.value })}
-                className="w-full h-8 rounded-lg border border-border px-2.5"
-              />
+            <div className="flex items-center">
+              <div className="text-[11px] text-muted bg-surface-subtle border border-border-subtle rounded-lg px-2.5 py-2 w-full">
+                {inviteForm.auth_provider === 'GOOGLE'
+                  ? 'A welcome email with a Google Sign-In link will be sent from Earthfoam CRM.'
+                  : 'A policy-compliant temporary password will be auto-generated and emailed from Earthfoam CRM (user must change it on first login).'}
+              </div>
             </div>
             <div className="sm:col-span-2">
               <label className="font-bold text-ink block mb-1">Teams (multi-select)</label>

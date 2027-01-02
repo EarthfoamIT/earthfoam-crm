@@ -121,6 +121,18 @@ export class AdminController {
   }
 
   @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
+  @Post('users/:id/resend-invite')
+  resendUserInvite(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
+    return this.admin.resendUserInvite(user, Number(id));
+  }
+
+  @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
+  @Post('users/:id/reset-password')
+  resetUserPassword(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
+    return this.admin.resetUserPassword(user, Number(id));
+  }
+
+  @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
   @Get('security/policy')
   getSecurityPolicy() {
     return this.admin.getSecurityPolicyForAdmin();

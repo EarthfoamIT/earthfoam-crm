@@ -78,13 +78,28 @@ export class JwtAuthGuard implements CanActivate {
 
     const users = await this.db.query<any[]>(
       `SELECT id, email, full_name, role, erp_company_id, erp_user_id,
-              managed_regions, managed_countries, permissions_json, is_active
+              managed_regions, managed_countries, permissions_json, is_active, must_change_password
        FROM crm_users WHERE id = ? LIMIT 1`,
       [payload.sub],
     );
     const user = users?.[0];
     if (!user || !user.is_active) {
       throw new UnauthorizedException('User account is inactive or not found.');
+    }
+
+    if (Number(user.must_change_password) === 1) {
+      const reqPath = String(req.path || req.originalUrl || '').split('?')[0];
+      const allowedPaths = new Set([
+        '/api/auth/me',
+        '/api/auth/password-policy',
+        '/api/auth/change-password',
+        '/api/auth/logout',
+      ]);
+      if (!allowedPaths.has(reqPath)) {
+        throw new ForbiddenException(
+          'You must change your temporary password before accessing the CRM.',
+        );
+      }
     }
 
     const teams = await this.db.query<any[]>(

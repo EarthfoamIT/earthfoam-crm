@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import bcrypt from 'bcryptjs';
 import { DbService } from '../db/db.service';
 import { EventsService } from '../events/events.service';
@@ -20,6 +21,12 @@ import {
   updateSecurityPolicy,
   validatePasswordAgainstPolicy,
 } from '../common/security.util';
+import {
+  buildGoogleInviteEmail,
+  buildPasswordInviteEmail,
+  generatePolicyCompliantTempPassword,
+  sendSystemEmail,
+} from '../common/mailer.util';
 import { reserveDailyTextAiQuota } from '../common/ai-quota.util';
 
 @Injectable()
@@ -29,6 +36,7 @@ export class AdminService {
   constructor(
     private readonly db: DbService,
     private readonly eventsService: EventsService,
+    private readonly config: ConfigService,
   ) {}
 
   getCountries() {
@@ -286,14 +294,16 @@ export class AdminService {
         ? rawTeamIds.map(Number).filter((n) => Number.isFinite(n) && n > 0)
         : await this.filterDivisionTeams(Number(caller.erp_company_id ?? 3), rawTeamIds);
 
-    const authProvider =
-      body?.auth_provider || (email.endsWith('@earthfoam.com') ? 'GOOGLE' : 'PASSWORD');
+    const authProvider = String(
+      body?.auth_provider || (email.endsWith('@earthfoam.com') ? 'GOOGLE' : 'PASSWORD'),
+    ).toUpperCase();
+    const policy = await getSecurityPolicy(this.db);
+    let tempPassword: string | null = null;
     let passwordHash: string | null = null;
-    if (body?.password) {
-      const rawPw = String(body.password);
-      const policy = await getSecurityPolicy(this.db);
-      validatePasswordAgainstPolicy(rawPw, policy);
-      passwordHash = await bcrypt.hash(rawPw, 10);
+    if (authProvider !== 'GOOGLE') {
+      tempPassword = generatePolicyCompliantTempPassword(policy);
+      validatePasswordAgainstPolicy(tempPassword, policy);
+      passwordHash = await bcrypt.hash(tempPassword, 10);
     }
     const permissionsJson =
       role !== 'SUPER_ADMIN' && role !== 'DIVISION_ADMIN' && body?.permissions
@@ -302,17 +312,18 @@ export class AdminService {
 
     const res = await this.db.execute(
       `INSERT INTO crm_users
-        (email, full_name, role, erp_company_id, erp_user_id, auth_provider, password_hash, password_changed_at, managed_regions, managed_countries, permissions_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (email, full_name, role, erp_company_id, erp_user_id, auth_provider, password_hash, password_changed_at, must_change_password, managed_regions, managed_countries, permissions_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         email,
         fullName,
         role,
         erpCompanyId,
-        body?.erp_user_id ? Number(body.erp_user_id) : null,
+        body?.erp_user_id ? Number(body?.erp_user_id) : null,
         authProvider,
         passwordHash,
         passwordHash ? new Date() : null,
+        passwordHash ? 1 : 0,
         body?.managed_regions || null,
         body?.managed_countries || null,
         permissionsJson,
@@ -328,6 +339,15 @@ export class AdminService {
         [Number(tid), userId, role === 'MANAGER' ? 'LEAD' : 'MEMBER'],
       );
     }
+
+    const frontendUrl = this.config.get<string>('FRONTEND_URL', 'https://sales.earthfoam.lk');
+    const loginUrl = `${frontendUrl.replace(/\/$/, '')}/login`;
+    const mailPayload =
+      authProvider === 'GOOGLE' || !tempPassword
+        ? buildGoogleInviteEmail({ fullName, email, loginUrl })
+        : buildPasswordInviteEmail({ fullName, email, tempPassword, loginUrl, isReset: false });
+    const mailResult = await sendSystemEmail(this.config, { to: email, ...mailPayload });
+
     await logSecurityEvent(this.db, {
       eventType: 'USER_CREATED',
       severity: role === 'SUPER_ADMIN' || role === 'DIVISION_ADMIN' ? 'CRITICAL' : 'INFO',
@@ -336,9 +356,171 @@ export class AdminService {
       targetType: 'USER',
       targetId: userId,
       targetLabel: email,
-      details: { role, erp_company_id: erpCompanyId, auth_provider: authProvider },
+      details: {
+        role,
+        erp_company_id: erpCompanyId,
+        auth_provider: authProvider,
+        email_sent: mailResult.sent,
+      },
     });
-    return { id: userId, email, full_name: fullName };
+    return {
+      id: userId,
+      email,
+      full_name: fullName,
+      auth_provider: authProvider,
+      email_sent: mailResult.sent,
+      email_error: mailResult.error || null,
+    };
+  }
+
+  private async assertCanManageTargetUser(caller: CrmAuthUser, id: number) {
+    const existingRows = await this.db.query<any[]>(
+      `SELECT id, email, full_name, role, erp_company_id, auth_provider, password_hash, is_active, last_login_at
+       FROM crm_users WHERE id = ? LIMIT 1`,
+      [id],
+    );
+    const target = existingRows?.[0];
+    if (!target) throw new BadRequestException('User not found.');
+    const callerDiv = Number(caller.erp_company_id ?? 3);
+    if (caller.role !== 'SUPER_ADMIN') {
+      if (target.role === 'SUPER_ADMIN') {
+        throw new ForbiddenException('Only Super Admins can modify Super Admin accounts.');
+      }
+      if (Number(target.erp_company_id) !== callerDiv) {
+        throw new ForbiddenException('Cannot modify users in another division.');
+      }
+      if (target.role === 'DIVISION_ADMIN' && Number(target.id) !== Number(caller.id)) {
+        throw new ForbiddenException('Cannot modify another Division Admin account.');
+      }
+    }
+    return target;
+  }
+
+  async resendUserInvite(caller: CrmAuthUser, id: number) {
+    const target = await this.assertCanManageTargetUser(caller, id);
+    const frontendUrl = this.config.get<string>('FRONTEND_URL', 'https://sales.earthfoam.lk');
+    const loginUrl = `${frontendUrl.replace(/\/$/, '')}/login`;
+
+    let mailPayload: { subject: string; text: string; html: string };
+    let tempReset = false;
+
+    if (target.auth_provider === 'GOOGLE') {
+      mailPayload = buildGoogleInviteEmail({
+        fullName: target.full_name,
+        email: target.email,
+        loginUrl,
+      });
+    } else if (!target.last_login_at) {
+      // Never logged in yet — issue a fresh temp password and force change on first login
+      const policy = await getSecurityPolicy(this.db);
+      const tempPassword = generatePolicyCompliantTempPassword(policy);
+      validatePasswordAgainstPolicy(tempPassword, policy);
+      await assertPasswordNotReused(
+        this.db,
+        id,
+        tempPassword,
+        target.password_hash,
+        policy.password_history_count,
+      );
+      const hash = await bcrypt.hash(tempPassword, 10);
+      await this.db.execute(
+        `UPDATE crm_users
+         SET password_hash = ?, password_changed_at = NOW(), must_change_password = 1,
+             failed_login_attempts = 0, locked_until = NULL
+         WHERE id = ?`,
+        [hash, id],
+      );
+      await recordPasswordHistory(this.db, id, hash);
+      tempReset = true;
+      mailPayload = buildPasswordInviteEmail({
+        fullName: target.full_name,
+        email: target.email,
+        tempPassword,
+        loginUrl,
+        isReset: false,
+      });
+    } else {
+      mailPayload = buildGoogleInviteEmail({
+        fullName: target.full_name,
+        email: target.email,
+        loginUrl,
+      });
+    }
+
+    const mailResult = await sendSystemEmail(this.config, { to: target.email, ...mailPayload });
+    await logSecurityEvent(this.db, {
+      eventType: 'USER_INVITE_RESENT',
+      severity: 'INFO',
+      actorUserId: caller.id,
+      actorEmail: caller.email,
+      targetType: 'USER',
+      targetId: id,
+      targetLabel: target.email,
+      details: { temp_password_regenerated: tempReset, email_sent: mailResult.sent },
+    });
+    if (!mailResult.sent) {
+      throw new BadRequestException(mailResult.error || 'Failed to send invite email.');
+    }
+    return { ok: true, email: target.email, temp_password_regenerated: tempReset };
+  }
+
+  async resetUserPassword(caller: CrmAuthUser, id: number) {
+    const target = await this.assertCanManageTargetUser(caller, id);
+    if (target.auth_provider === 'GOOGLE') {
+      throw new BadRequestException(
+        'This account uses Google Sign-In only. No CRM password to reset.',
+      );
+    }
+
+    const policy = await getSecurityPolicy(this.db);
+    const tempPassword = generatePolicyCompliantTempPassword(policy);
+    validatePasswordAgainstPolicy(tempPassword, policy);
+    await assertPasswordNotReused(
+      this.db,
+      id,
+      tempPassword,
+      target.password_hash,
+      policy.password_history_count,
+    );
+    const hash = await bcrypt.hash(tempPassword, 10);
+
+    await this.db.execute(
+      `UPDATE crm_users
+       SET password_hash = ?, password_changed_at = NOW(), must_change_password = 1,
+           failed_login_attempts = 0, locked_until = NULL
+       WHERE id = ?`,
+      [hash, id],
+    );
+    await recordPasswordHistory(this.db, id, hash);
+
+    const frontendUrl = this.config.get<string>('FRONTEND_URL', 'https://sales.earthfoam.lk');
+    const loginUrl = `${frontendUrl.replace(/\/$/, '')}/login`;
+    const mailPayload = buildPasswordInviteEmail({
+      fullName: target.full_name,
+      email: target.email,
+      tempPassword,
+      loginUrl,
+      isReset: true,
+    });
+    const mailResult = await sendSystemEmail(this.config, { to: target.email, ...mailPayload });
+
+    await logSecurityEvent(this.db, {
+      eventType: 'USER_PASSWORD_RESET',
+      severity: 'WARNING',
+      actorUserId: caller.id,
+      actorEmail: caller.email,
+      targetType: 'USER',
+      targetId: id,
+      targetLabel: target.email,
+      details: { email_sent: mailResult.sent },
+    });
+
+    if (!mailResult.sent) {
+      throw new BadRequestException(
+        mailResult.error || 'Password was reset, but sending email failed.',
+      );
+    }
+    return { ok: true, email: target.email };
   }
 
   async updateUser(caller: CrmAuthUser, id: number, body: any) {
