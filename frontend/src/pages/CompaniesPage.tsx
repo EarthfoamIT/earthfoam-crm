@@ -128,6 +128,7 @@ export const CompaniesPage: React.FC = () => {
 
   const [form, setForm] = useState({
     name: '',
+    account_kind: 'BUSINESS' as 'BUSINESS' | 'INDIVIDUAL',
     customer_type: 'POTENTIAL',
     country: 'Canada',
     city: '',
@@ -493,17 +494,31 @@ export const CompaniesPage: React.FC = () => {
     try {
       await api.post('/companies', {
         name: form.name,
+        account_kind: form.account_kind,
         customer_type: form.customer_type,
         country: form.country,
         city: form.city,
-        website: form.website,
-        email_domains: form.email_domains,
+        website: form.account_kind === 'INDIVIDUAL' ? '' : form.website,
+        email_domains: form.account_kind === 'INDIVIDUAL' ? '' : form.email_domains,
         visibility: form.visibility,
         shared_team_ids: form.shared_team_ids.map(Number),
         shared_user_ids: form.shared_user_ids.map(Number),
         erp_company_id: Number(form.erp_company_id),
         initial_amount: Number(form.initial_amount || 0),
-        contacts: filledContacts,
+        contacts:
+          form.account_kind === 'INDIVIDUAL' &&
+          filledContacts.length === 0 &&
+          (form.contacts[0]?.email.trim() || form.contacts[0]?.phone.trim())
+            ? [
+                {
+                  full_name: form.name.trim(),
+                  title: '',
+                  role_tag: 'PRIMARY',
+                  email: form.contacts[0].email.trim(),
+                  phone: form.contacts[0].phone.trim(),
+                },
+              ]
+            : filledContacts,
       });
       setCreateOpen(false);
       setDupMatches([]);
@@ -800,6 +815,9 @@ export const CompaniesPage: React.FC = () => {
                 label={detail.company.customer_type}
                 tone={customerTypeTone(detail.company.customer_type)}
               />
+              {detail.company.account_kind === 'INDIVIDUAL' ? (
+                <StatusChip label="Individual" tone="info" />
+              ) : null}
               {canEditCompanies && detail.company.customer_type !== 'CURRENT' ? (
                 <Button variant="tonal" size="sm" onClick={() => setPromoteOpen(true)}>
                   <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1833,8 +1851,29 @@ export const CompaniesPage: React.FC = () => {
             </div>
           ) : null}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="sm:col-span-2 flex items-center justify-between gap-2 pb-1">
+              <span className="font-bold text-ink">Account Type</span>
+              <div className="inline-flex rounded-lg bg-surface-subtle p-0.5 border border-border-subtle">
+                {(['BUSINESS', 'INDIVIDUAL'] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setForm({ ...form, account_kind: k })}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                      form.account_kind === k
+                        ? 'bg-white text-ink shadow-sm'
+                        : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    {k === 'BUSINESS' ? 'Business / Company' : 'Individual (Person)'}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="sm:col-span-2">
-              <label className="font-bold text-ink block mb-1">Company Name *</label>
+              <label className="font-bold text-ink block mb-1">
+                {form.account_kind === 'INDIVIDUAL' ? 'Full Name *' : 'Company Name *'}
+              </label>
               <input
                 required
                 value={form.name}

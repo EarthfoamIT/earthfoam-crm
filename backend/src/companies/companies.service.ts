@@ -641,6 +641,8 @@ export class CompaniesService {
     }
 
     const customerType = body?.customer_type || 'POTENTIAL';
+    const accountKind: 'BUSINESS' | 'INDIVIDUAL' =
+      String(body?.account_kind || '').toUpperCase() === 'INDIVIDUAL' ? 'INDIVIDUAL' : 'BUSINESS';
     const salesPersonId = body?.sales_person_id ? Number(body.sales_person_id) : user.id;
     const accountHolderId = body?.account_holder_id ? Number(body.account_holder_id) : null;
     const teamId = body?.team_id ? Number(body.team_id) : user.teamIds[0] || null;
@@ -648,14 +650,15 @@ export class CompaniesService {
     return this.db.transaction(async (conn) => {
       const [res]: any = await conn.execute(
         `INSERT INTO crm_companies
-          (erp_company_id, name, normalized_name, customer_type, address, city, country, region, subregion,
+          (erp_company_id, name, normalized_name, customer_type, account_kind, address, city, country, region, subregion,
            website, email_domains, sales_person_id, account_holder_id, team_id, visibility, lead_source, notes, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           erpCompanyId,
           name,
           normalized,
           customerType,
+          accountKind,
           body?.address || null,
           body?.city || null,
           country,
@@ -687,12 +690,21 @@ export class CompaniesService {
         );
       }
 
-      // Contact Persons on creation (supports multiple contacts + legacy primary_contact)
-      const incomingContacts: any[] = Array.isArray(body?.contacts)
+      // Contact Persons on creation (supports multiple contacts + legacy primary_contact + INDIVIDUAL person account)
+      const incomingContacts: any[] = Array.isArray(body?.contacts) && body.contacts.length > 0
         ? body.contacts
         : body?.primary_contact?.full_name
           ? [{ ...body.primary_contact, role_tag: 'PRIMARY' }]
-          : [];
+          : accountKind === 'INDIVIDUAL' && (body?.email || body?.phone)
+            ? [
+                {
+                  full_name: name,
+                  role_tag: 'PRIMARY',
+                  email: body?.email || '',
+                  phone: body?.phone || '',
+                },
+              ]
+            : [];
 
       const incomingEmails = Array.from(
         new Set(
@@ -773,6 +785,7 @@ export class CompaniesService {
     }
     for (const col of [
       'customer_type',
+      'account_kind',
       'address',
       'city',
       'country',
@@ -1047,12 +1060,16 @@ export class CompaniesService {
 
           const defaultTeamId = await this.resolveDefaultTeamId(div, region, country);
           const safeParsedDomains = await this.filterAvailableEmailDomains(parsedDomains);
+          const inferredKind =
+            div === 7 && /^(mr|mrs|ms|miss|dr|rev|prof|eng)\.?\s+/i.test(name)
+              ? 'INDIVIDUAL'
+              : 'BUSINESS';
 
           const res = await this.db.execute(
             `INSERT INTO crm_companies
-              (erp_company_id, erp_customer_id, erp_customer_code, name, normalized_name, customer_type,
+              (erp_company_id, erp_customer_id, erp_customer_code, name, normalized_name, customer_type, account_kind,
                address, city, country, region, subregion, email_domains, team_id, visibility, lead_source, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TEAM', 'ERP Sync', ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TEAM', 'ERP Sync', ?)`,
             [
               div,
               erpId,
@@ -1060,6 +1077,7 @@ export class CompaniesService {
               name,
               norm,
               customerType,
+              inferredKind,
               fullAddr || null,
               erp.city || null,
               country,
@@ -1115,6 +1133,30 @@ export class CompaniesService {
                 erp.country || null,
                 contactTeamId,
               ],
+            );
+            contactsAdded++;
+          }
+        }
+
+        const erpPhone = String(erp.tel || erp.mobile || '').trim().slice(0, 60);
+        if (parsedEmails.length === 0 && erpPhone) {
+          const existingPhone = await this.db.query<any[]>(
+            `SELECT id FROM crm_contacts
+             WHERE company_id = ? AND deleted_at IS NULL AND phone = ?
+             LIMIT 1`,
+            [companyId, erpPhone],
+          );
+          if (!existingPhone?.[0]) {
+            const compRows = await this.db.query<any[]>(
+              `SELECT team_id FROM crm_companies WHERE id = ? LIMIT 1`,
+              [companyId],
+            );
+            const contactTeamId = compRows?.[0]?.team_id ? Number(compRows[0].team_id) : null;
+            await this.db.execute(
+              `INSERT INTO crm_contacts
+                (company_id, erp_company_id, full_name, role_tag, email, phone, country, team_id, visibility)
+               VALUES (?, ?, ?, 'PRIMARY', NULL, ?, ?, ?, 'TEAM')`,
+              [companyId, div, name.slice(0, 200), erpPhone, erp.country || null, contactTeamId],
             );
             contactsAdded++;
           }

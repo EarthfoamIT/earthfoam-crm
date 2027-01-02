@@ -82,12 +82,14 @@ const BLOCKED_COMPANY_DOMAINS = new Set([
   'earthfoam.com',
   'earthfoam.lk',
   'hexagonasia.com',
+  'sltnet.lk',
 ]);
 
 export const INTERNAL_STAFF_DOMAINS = new Set([
   'earthfoam.com',
   'earthfoam.lk',
   'hexagonasia.com',
+  'sltnet.lk',
 ]);
 
 export function isInternalStaffEmail(
