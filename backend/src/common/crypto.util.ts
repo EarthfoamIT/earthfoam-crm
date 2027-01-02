@@ -12,7 +12,7 @@ function getKey(hexKey: string): Buffer {
 
 export function encryptSecret(plainText: string, hexKey: string): string {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv(ALGO, getKey(hexKey), iv);
+  const cipher = crypto.createCipheriv(ALGO, getKey(hexKey), iv, { authTagLength: 16 });
   const encrypted = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
@@ -23,7 +23,9 @@ export function decryptSecret(payload: string, hexKey: string): string {
   if (!ivHex || !tagHex || !encHex) {
     throw new Error('Invalid encrypted payload format.');
   }
-  const decipher = crypto.createDecipheriv(ALGO, getKey(hexKey), Buffer.from(ivHex, 'hex'));
+  const decipher = crypto.createDecipheriv(ALGO, getKey(hexKey), Buffer.from(ivHex, 'hex'), {
+    authTagLength: 16,
+  });
   decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
   const decrypted = Buffer.concat([
     decipher.update(Buffer.from(encHex, 'hex')),
