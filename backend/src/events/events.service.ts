@@ -159,6 +159,27 @@ const GREETING_PATTERNS = [
   /dragon boat/i,
   /ching ming|qingming/i,
   /box(ing)? day/i,
+  /good\s+friday/i,
+  /memorial\s+day/i,
+  /victoria\s+day/i,
+  /family\s+day/i,
+  /labou?r\s+day/i,
+  /valentine/i,
+  /mother'?s?\s+day/i,
+  /father'?s?\s+day/i,
+  /halloween/i,
+];
+
+const OBSERVANCE_GREETING_PATTERNS = [
+  /easter/i,
+  /valentine/i,
+  /mother'?s?\s+day/i,
+  /father'?s?\s+day/i,
+  /halloween/i,
+  /chinese new year|lunar new year/i,
+  /diwali|deepavali/i,
+  /\b(eid|id)[\s-]*(al|ul)?[\s-]*(fitr|adha|alha)\b/i,
+  /ramadan|ramazan/i,
 ];
 
 function pad2(n: number): string {
@@ -290,11 +311,17 @@ export class EventsService {
   }
 
   private classifyHoliday(name: string, type: string): EventCategory | null {
-    if (type !== 'public' && type !== 'bank') {
+    if (/^\s*day\s+(before|after|following)\b/i.test(name)) {
+      return type === 'public' || type === 'bank' ? 'OFFICE_CLOSED' : null;
+    }
+    if (type === 'observance') {
+      for (const re of OBSERVANCE_GREETING_PATTERNS) {
+        if (re.test(name)) return 'GREETING';
+      }
       return null;
     }
-    if (/^\s*day\s+(before|after|following)\b/i.test(name)) {
-      return 'OFFICE_CLOSED';
+    if (type !== 'public' && type !== 'bank') {
+      return null;
     }
     for (const re of GREETING_PATTERNS) {
       if (re.test(name)) return 'GREETING';
