@@ -1410,6 +1410,7 @@ export const CompaniesPage: React.FC = () => {
                   {/* AI Company Research & ICP Fit */}
                   <CompanyAiResearch
                     companyId={detail.company.id}
+                    companyDivision={detail.company.erp_company_id}
                     companyName={detail.company.name}
                     companyWebsite={detail.company.website}
                     companyCountry={detail.company.country}
@@ -1420,6 +1421,7 @@ export const CompaniesPage: React.FC = () => {
                       null
                     }
                     canEditContacts={canAccess(user, 'people', 'EDIT')}
+                    canEditCompany={canEditCompanies}
                   />
 
                   {/* Contacts CRUD */}

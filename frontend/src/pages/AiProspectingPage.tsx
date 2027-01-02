@@ -13,6 +13,7 @@ import {
   ExternalLink,
   Eye,
   Globe,
+  ListChecks,
   Mail,
   Megaphone,
   MessageCircle,
@@ -110,6 +111,20 @@ const RETAIL_PRESET_QUERIES = [
   'Hospitality procurement & resort chains in Sri Lanka',
 ];
 
+const DEFAULT_EXPORT_CRITERIA = [
+  'Sells natural/organic latex bedding?',
+  'Mentions GOLS, GOTS, OEKO-TEX, or Eco-Institut?',
+  'Business model (OEM / DTC Brand / Retailer / Hospitality)',
+  'Price tier & product breadth',
+];
+
+const DEFAULT_RETAIL_CRITERIA = [
+  'Operates hotel, villa, resort, or furniture/bedding retail in Sri Lanka?',
+  'Mentions eco-friendly, organic, or natural latex bedding?',
+  'Business model (Hotel / Villa / Furniture Store / Mattress Retailer)',
+  'Scale & tier (room count, branches, or luxury positioning)',
+];
+
 function tierTone(tier?: string): 'success' | 'warning' | 'danger' | 'neutral' {
   switch (String(tier || '').toUpperCase()) {
     case 'HIGH':
@@ -145,6 +160,15 @@ export const AiProspectingPage: React.FC = () => {
 
   const [prompt, setPrompt] = useState('');
   const [lookalikeIds, setLookalikeIds] = useState<number[]>([]);
+  const [criteriaOpen, setCriteriaOpen] = useState(false);
+  const [criteriaItems, setCriteriaItems] = useState<Array<{ question: string; enabled: boolean }>>(
+    () =>
+      (division === 7 ? DEFAULT_RETAIL_CRITERIA : DEFAULT_EXPORT_CRITERIA).map((q) => ({
+        question: q,
+        enabled: true,
+      })),
+  );
+  const [customCriterion, setCustomCriterion] = useState('');
   const [country, setCountry] = useState('');
   const [count, setCount] = useState<number>(8);
   const [excludeExisting, setExcludeExisting] = useState(true);
@@ -182,6 +206,30 @@ export const AiProspectingPage: React.FC = () => {
   }, [companyOptionsRaw, lookalikeIds]);
 
   const presetQueries = division === 7 ? RETAIL_PRESET_QUERIES : EXPORT_PRESET_QUERIES;
+  const selectedCriteria = useMemo(
+    () => criteriaItems.filter((c) => c.enabled).map((c) => c.question),
+    [criteriaItems],
+  );
+
+  React.useEffect(() => {
+    setCriteriaItems(
+      (division === 7 ? DEFAULT_RETAIL_CRITERIA : DEFAULT_EXPORT_CRITERIA).map((q) => ({
+        question: q,
+        enabled: true,
+      })),
+    );
+  }, [division]);
+
+  const handleAddCustomCriterion = () => {
+    const clean = customCriterion.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 160);
+    if (!clean || criteriaItems.length >= 6) return;
+    if (criteriaItems.some((c) => c.question.toLowerCase() === clean.toLowerCase())) {
+      setCustomCriterion('');
+      return;
+    }
+    setCriteriaItems((prev) => [...prev, { question: clean, enabled: true }]);
+    setCustomCriterion('');
+  };
 
   // Post-search client filters & sorting
   const [resultFilterText, setResultFilterText] = useState('');
@@ -234,6 +282,7 @@ export const AiProspectingPage: React.FC = () => {
         prompt: q || undefined,
         lookalikeCompanyIds: lookalikeIds.length > 0 ? lookalikeIds : undefined,
         division: division || undefined,
+        qualifyingQuestions: selectedCriteria,
         country: country.trim() || undefined,
         count,
         excludeExisting,
@@ -280,6 +329,7 @@ export const AiProspectingPage: React.FC = () => {
         prompt: q || undefined,
         lookalikeCompanyIds: lookalikeIds.length > 0 ? lookalikeIds : undefined,
         division: division || undefined,
+        qualifyingQuestions: selectedCriteria,
         country: country.trim() || undefined,
         count: 1,
         excludeExisting,
@@ -338,6 +388,8 @@ export const AiProspectingPage: React.FC = () => {
         website: prospect.website || undefined,
         country: prospect.country || undefined,
         summary: prospect.summary || undefined,
+        qualifyingQuestions: selectedCriteria,
+        division: division || undefined,
       });
       setDeepDiveCache((prev) => ({ ...prev, [cacheKey]: res.data }));
     } catch (err: any) {
@@ -731,7 +783,74 @@ export const AiProspectingPage: React.FC = () => {
                   </button>
                 </span>
               ) : null}
+
+              <button
+                type="button"
+                onClick={() => setCriteriaOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full border text-[11px] font-semibold transition-colors ${
+                  criteriaOpen
+                    ? 'bg-brand-bg border-brand text-brand-text'
+                    : 'bg-surface-subtle border-border text-body hover:text-ink'
+                }`}
+              >
+                <ListChecks className="w-3.5 h-3.5" />
+                Qualifying Criteria ({selectedCriteria.length})
+              </button>
             </div>
+
+            {criteriaOpen ? (
+              <div className="p-2.5 rounded-lg bg-surface-subtle border border-border-subtle space-y-2 text-[11px]">
+                <div className="font-bold text-ink">
+                  Tick/untick criteria to prioritize during Search &amp; check in Deep Dive (max 6):
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {criteriaItems.map((item, idx) => (
+                    <label
+                      key={idx}
+                      className="flex items-center gap-2 text-body cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={item.enabled}
+                        onChange={() =>
+                          setCriteriaItems((prev) =>
+                            prev.map((c, i) => (i === idx ? { ...c, enabled: !c.enabled } : c)),
+                          )
+                        }
+                        className="rounded border-border"
+                      />
+                      <span>{item.question}</span>
+                    </label>
+                  ))}
+                </div>
+                {criteriaItems.length < 6 ? (
+                  <div className="flex items-center gap-1.5 pt-0.5">
+                    <input
+                      value={customCriterion}
+                      onChange={(e) => setCustomCriterion(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddCustomCriterion();
+                        }
+                      }}
+                      placeholder="Add custom qualifying question (e.g. Do they offer private-label mattresses?)"
+                      className="flex-1 h-7 rounded-md border border-border bg-white px-2 text-[11px]"
+                    />
+                    <Button
+                      type="button"
+                      variant="outlined"
+                      size="sm"
+                      onClick={handleAddCustomCriterion}
+                      disabled={!customCriterion.trim()}
+                    >
+                      <Plus className="w-3 h-3" />
+                      Add
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </form>
 

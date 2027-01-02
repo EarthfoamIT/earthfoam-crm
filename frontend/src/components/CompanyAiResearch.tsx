@@ -5,7 +5,9 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Edit3,
   ExternalLink,
+  ListChecks,
   Mail,
   MessageCircle,
   Plus,
@@ -22,6 +24,7 @@ interface QualifyingAnswer {
   status: 'YES' | 'NO' | 'UNKNOWN';
   answer: string;
   evidence_url?: string | null;
+  verified_by_user?: boolean;
 }
 
 interface CompanyAiResearchData {
@@ -62,6 +65,20 @@ interface DiscoveredContact {
   confidence: string;
 }
 
+const DEFAULT_EXPORT_CRITERIA = [
+  'Sells natural/organic latex bedding?',
+  'Mentions GOLS, GOTS, OEKO-TEX, or Eco-Institut?',
+  'Business model (OEM / DTC Brand / Retailer / Hospitality)',
+  'Price tier & product breadth',
+];
+
+const DEFAULT_RETAIL_CRITERIA = [
+  'Operates hotel, villa, resort, or furniture/bedding retail in Sri Lanka?',
+  'Mentions eco-friendly, organic, or natural latex bedding?',
+  'Business model (Hotel / Villa / Furniture Store / Mattress Retailer)',
+  'Scale & tier (room count, branches, or luxury positioning)',
+];
+
 function safeHttpUrl(raw?: string | null): string | null {
   const s = String(raw || '').trim();
   if (!s) return null;
@@ -99,22 +116,29 @@ function tierLabel(tier?: string, score?: number): string {
 
 export const CompanyAiResearch: React.FC<{
   companyId: number;
+  companyDivision?: number;
   companyName?: string;
   companyWebsite?: string | null;
   companyCountry?: string | null;
   primaryEmail?: string | null;
   primaryWhatsapp?: string | null;
   canEditContacts?: boolean;
+  canEditCompany?: boolean;
 }> = ({
   companyId,
+  companyDivision,
   companyName,
   companyWebsite,
   companyCountry,
   primaryEmail,
   primaryWhatsapp,
   canEditContacts,
+  canEditCompany,
 }) => {
   const qc = useQueryClient();
+  const isRetail = Number(companyDivision) === 7;
+  const defaultCriteria = isRetail ? DEFAULT_RETAIL_CRITERIA : DEFAULT_EXPORT_CRITERIA;
+
   const [fetchingCache, setFetchingCache] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -124,12 +148,33 @@ export const CompanyAiResearch: React.FC<{
   const [draftChannel, setDraftChannel] = useState<'email' | 'whatsapp'>('email');
   const [copied, setCopied] = useState(false);
 
+  // Qualifying Criteria customization before running AI research
+  const [criteriaOpen, setCriteriaOpen] = useState(false);
+  const [criteriaItems, setCriteriaItems] = useState<Array<{ question: string; enabled: boolean }>>(
+    () => defaultCriteria.map((q) => ({ question: q, enabled: true })),
+  );
+  const [customQuestion, setCustomQuestion] = useState('');
+
+  // Inline manual override of qualifying answers
+  const [editingQaIdx, setEditingQaIdx] = useState<number | null>(null);
+  const [qaDraftStatus, setQaDraftStatus] = useState<'YES' | 'NO' | 'UNKNOWN'>('UNKNOWN');
+  const [qaDraftAnswer, setQaDraftAnswer] = useState('');
+  const [savingQa, setSavingQa] = useState(false);
+
   // Key Contacts Discovery state
   const [findingContacts, setFindingContacts] = useState(false);
   const [contactsError, setContactsError] = useState<string | null>(null);
   const [discoveredContacts, setDiscoveredContacts] = useState<DiscoveredContact[] | null>(null);
   const [savingIdx, setSavingIdx] = useState<Record<number, boolean>>({});
   const [savedIdx, setSavedIdx] = useState<Record<number, boolean>>({});
+
+  useEffect(() => {
+    setCriteriaItems(
+      (Number(companyDivision) === 7 ? DEFAULT_RETAIL_CRITERIA : DEFAULT_EXPORT_CRITERIA).map(
+        (q) => ({ question: q, enabled: true }),
+      ),
+    );
+  }, [companyDivision]);
 
   useEffect(() => {
     let cancelled = false;
@@ -141,6 +186,7 @@ export const CompanyAiResearch: React.FC<{
     setDiscoveredContacts(null);
     setContactsError(null);
     setSavedIdx({});
+    setEditingQaIdx(null);
     setFetchingCache(true);
 
     api
@@ -163,15 +209,32 @@ export const CompanyAiResearch: React.FC<{
     };
   }, [companyId]);
 
+  const selectedQuestions = criteriaItems.filter((c) => c.enabled).map((c) => c.question);
+
+  const handleAddCustomQuestion = () => {
+    const clean = customQuestion.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 160);
+    if (!clean || criteriaItems.length >= 6) return;
+    if (criteriaItems.some((c) => c.question.toLowerCase() === clean.toLowerCase())) {
+      setCustomQuestion('');
+      return;
+    }
+    setCriteriaItems((prev) => [...prev, { question: clean, enabled: true }]);
+    setCustomQuestion('');
+  };
+
   const handleRunResearch = async (refresh = false) => {
     setRunning(true);
     setError(null);
     setCollapsed(false);
     setShowDraft(false);
     setCopied(false);
+    setEditingQaIdx(null);
 
     try {
-      const res = await api.post(`/companies/${companyId}/ai-research`, { refresh });
+      const res = await api.post(`/companies/${companyId}/ai-research`, {
+        refresh,
+        qualifyingQuestions: selectedQuestions,
+      });
       setData(res.data);
     } catch (err: any) {
       setError(
@@ -180,6 +243,43 @@ export const CompanyAiResearch: React.FC<{
       );
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handleSaveQaEdit = async (idx: number) => {
+    if (!data?.research?.qualifying_answers) return;
+    setSavingQa(true);
+    setError(null);
+    try {
+      const nextAnswers = data.research.qualifying_answers.map((qa, i) =>
+        i === idx
+          ? {
+              ...qa,
+              status: qaDraftStatus,
+              answer: qaDraftAnswer.trim() || 'Not found',
+              verified_by_user: true,
+            }
+          : qa,
+      );
+      const res = await api.patch(`/companies/${companyId}/ai-research/qualifying`, {
+        qualifying_answers: nextAnswers,
+      });
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              research: res.data?.research || {
+                ...prev.research!,
+                qualifying_answers: nextAnswers,
+              },
+            }
+          : prev,
+      );
+      setEditingQaIdx(null);
+    } catch (err: any) {
+      setError(err?.response?.data?.message || 'Failed to save qualifying answer.');
+    } finally {
+      setSavingQa(false);
     }
   };
 
@@ -265,6 +365,19 @@ export const CompanyAiResearch: React.FC<{
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setCriteriaOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg border text-[11px] font-semibold transition-colors ${
+              criteriaOpen
+                ? 'bg-brand-bg border-brand text-brand-text'
+                : 'bg-white border-border text-body hover:text-ink'
+            }`}
+            title="Choose which qualifying questions AI checks when researching"
+          >
+            <ListChecks className="w-3 h-3" />
+            Criteria ({selectedQuestions.length})
+          </button>
           <Button
             variant="outlined"
             size="sm"
@@ -334,6 +447,66 @@ export const CompanyAiResearch: React.FC<{
           )}
         </div>
       </div>
+
+      {/* Collapsible Qualifying Criteria Picker */}
+      {criteriaOpen ? (
+        <div className="bg-white rounded-lg p-2.5 border border-border-subtle space-y-2 text-[11px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-ink">
+              Qualifying Questions for AI Research (tick/untick or add up to 6)
+            </span>
+            {research ? (
+              <span className="text-[10px] text-muted">Click Refresh to apply changes</span>
+            ) : null}
+          </div>
+          <div className="space-y-1">
+            {criteriaItems.map((item, idx) => (
+              <label
+                key={idx}
+                className="flex items-center gap-2 text-body cursor-pointer select-none"
+              >
+                <input
+                  type="checkbox"
+                  checked={item.enabled}
+                  onChange={() =>
+                    setCriteriaItems((prev) =>
+                      prev.map((c, i) => (i === idx ? { ...c, enabled: !c.enabled } : c)),
+                    )
+                  }
+                  className="rounded border-border"
+                />
+                <span>{item.question}</span>
+              </label>
+            ))}
+          </div>
+          {criteriaItems.length < 6 ? (
+            <div className="flex items-center gap-1.5 pt-1">
+              <input
+                value={customQuestion}
+                onChange={(e) => setCustomQuestion(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddCustomQuestion();
+                  }
+                }}
+                placeholder="Add custom question (e.g. Do they sell private-label mattresses?)"
+                className="flex-1 h-7 rounded-md border border-border px-2 text-[11px]"
+              />
+              <Button
+                type="button"
+                variant="outlined"
+                size="sm"
+                onClick={handleAddCustomQuestion}
+                disabled={!customQuestion.trim()}
+              >
+                <Plus className="w-3 h-3" />
+                Add
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {error ? (
         <div className="p-2 rounded-lg bg-[#FDE8E7] text-[#B42318] text-xs font-semibold">
@@ -468,8 +641,9 @@ export const CompanyAiResearch: React.FC<{
 
       {!running && !research && !fetchingCache && !error ? (
         <p className="text-[11px] text-muted leading-snug">
-          Uses live Google Search + Gemini to answer Earthfoam qualifying questions, check natural
-          latex &amp; organic certifications, and draft tailored Email &amp; WhatsApp outreach.
+          Uses live Google Search + Gemini to answer your selected qualifying questions, check
+          natural latex &amp; organic certifications, and draft tailored Email &amp; WhatsApp
+          outreach.
         </p>
       ) : null}
 
@@ -509,11 +683,12 @@ export const CompanyAiResearch: React.FC<{
             ) : null}
           </div>
 
-          {/* Earthfoam Qualifying Checklist */}
+          {/* Earthfoam Qualifying Checklist (editable) */}
           {research.qualifying_answers && research.qualifying_answers.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {research.qualifying_answers.map((qa, idx) => {
                 const ev = safeHttpUrl(qa.evidence_url);
+                const isEditing = editingQaIdx === idx;
                 return (
                   <div
                     key={idx}
@@ -521,29 +696,101 @@ export const CompanyAiResearch: React.FC<{
                   >
                     <div className="flex items-start justify-between gap-1.5">
                       <span className="font-bold text-ink leading-snug">{qa.question}</span>
-                      <StatusChip
-                        label={qa.status === 'UNKNOWN' ? 'Not found' : qa.status}
-                        tone={
-                          qa.status === 'YES'
-                            ? 'success'
-                            : qa.status === 'NO'
-                              ? 'neutral'
-                              : 'warning'
-                        }
-                      />
+                      <div className="flex items-center gap-1 shrink-0">
+                        <StatusChip
+                          label={qa.status === 'UNKNOWN' ? 'Not found' : qa.status}
+                          tone={
+                            qa.status === 'YES'
+                              ? 'success'
+                              : qa.status === 'NO'
+                                ? 'neutral'
+                                : 'warning'
+                          }
+                        />
+                        {canEditCompany && !isEditing ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingQaIdx(idx);
+                              setQaDraftStatus(qa.status);
+                              setQaDraftAnswer(qa.answer || '');
+                            }}
+                            className="p-0.5 text-muted hover:text-ink"
+                            title="Override or verify this answer"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
-                    <p className="text-body leading-snug">{qa.answer}</p>
-                    {ev ? (
-                      <a
-                        href={ev}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-brand-text hover:underline"
-                      >
-                        <ExternalLink className="w-2.5 h-2.5" />
-                        Verify source
-                      </a>
-                    ) : null}
+
+                    {isEditing ? (
+                      <div className="space-y-1.5 pt-0.5">
+                        <div className="inline-flex rounded-md border border-border bg-surface-subtle p-0.5 text-[10px]">
+                          {(['YES', 'NO', 'UNKNOWN'] as const).map((st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              onClick={() => setQaDraftStatus(st)}
+                              className={`px-2 py-0.5 rounded font-semibold ${
+                                qaDraftStatus === st
+                                  ? 'bg-white text-ink shadow-sm'
+                                  : 'text-muted'
+                              }`}
+                            >
+                              {st === 'UNKNOWN' ? 'Not found' : st}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          value={qaDraftAnswer}
+                          onChange={(e) => setQaDraftAnswer(e.target.value)}
+                          placeholder="Verified note or answer..."
+                          className="w-full h-7 rounded-md border border-border px-2 text-[11px]"
+                        />
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            disabled={savingQa}
+                            onClick={() => handleSaveQaEdit(idx)}
+                          >
+                            {savingQa ? 'Saving...' : 'Save'}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outlined"
+                            size="sm"
+                            onClick={() => setEditingQaIdx(null)}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <p className="text-body leading-snug">{qa.answer}</p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {qa.verified_by_user ? (
+                            <span className="text-[10px] font-semibold text-[#067647]">
+                              ✓ Verified
+                            </span>
+                          ) : null}
+                          {ev ? (
+                            <a
+                              href={ev}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-brand-text hover:underline"
+                            >
+                              <ExternalLink className="w-2.5 h-2.5" />
+                              Verify source
+                            </a>
+                          ) : null}
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })}

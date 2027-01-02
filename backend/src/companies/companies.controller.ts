@@ -113,6 +113,7 @@ export class CompaniesController {
       excludeNames?: string[];
       lookalikeCompanyIds?: number[];
       division?: number;
+      qualifyingQuestions?: string[];
     },
   ) {
     return this.companies.searchAiProspects(user, body);
@@ -137,7 +138,15 @@ export class CompaniesController {
   @Post('ai-prospects/deep-dive')
   deepDiveAiProspect(
     @CurrentUser() user: CrmAuthUser,
-    @Body() body: { name: string; website?: string; country?: string; summary?: string },
+    @Body()
+    body: {
+      name: string;
+      website?: string;
+      country?: string;
+      summary?: string;
+      qualifyingQuestions?: string[];
+      division?: number;
+    },
   ) {
     return this.companies.deepDiveAiProspect(user, body);
   }
@@ -210,9 +219,24 @@ export class CompaniesController {
   runAiResearch(
     @CurrentUser() user: CrmAuthUser,
     @Param('id') id: string,
-    @Body() body: { refresh?: boolean },
+    @Body() body: { refresh?: boolean; qualifyingQuestions?: string[] },
   ) {
-    return this.companies.researchCompanyWithAi(user, Number(id), Boolean(body?.refresh));
+    return this.companies.researchCompanyWithAi(
+      user,
+      Number(id),
+      Boolean(body?.refresh),
+      body?.qualifyingQuestions,
+    );
+  }
+
+  @RequirePermission('companies', 'EDIT')
+  @Patch(':id/ai-research/qualifying')
+  updateAiResearchQualifying(
+    @CurrentUser() user: CrmAuthUser,
+    @Param('id') id: string,
+    @Body() body: { qualifying_answers: any[] },
+  ) {
+    return this.companies.updateCompanyQualifyingAnswers(user, Number(id), body);
   }
 
   @RequirePermission('companies', 'EDIT')

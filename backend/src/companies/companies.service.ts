@@ -28,6 +28,40 @@ function parseStrictHttpUrl(raw: unknown, label: string): string | null {
   return parsed;
 }
 
+const DEFAULT_EXPORT_QUALIFYING_QUESTIONS = [
+  'Sells natural/organic latex bedding?',
+  'Mentions GOLS, GOTS, OEKO-TEX, or Eco-Institut?',
+  'Business model (OEM / DTC Brand / Retailer / Hospitality)',
+  'Price tier & product breadth',
+];
+
+const DEFAULT_RETAIL_QUALIFYING_QUESTIONS = [
+  'Operates hotel, villa, resort, or furniture/bedding retail in Sri Lanka?',
+  'Mentions eco-friendly, organic, or natural latex bedding?',
+  'Business model (Hotel / Villa / Furniture Store / Mattress Retailer)',
+  'Scale & tier (room count, branches, or luxury positioning)',
+];
+
+function sanitizeQualifyingQuestions(raw?: string[], isRetail = false): string[] {
+  if (Array.isArray(raw)) {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+      const clean = String(item || '')
+        .replace(/[\r\n\t]+/g, ' ')
+        .trim()
+        .slice(0, 160);
+      const key = clean.toLowerCase();
+      if (!clean || seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+      if (out.length >= 6) break;
+    }
+    return out;
+  }
+  return isRetail ? [...DEFAULT_RETAIL_QUALIFYING_QUESTIONS] : [...DEFAULT_EXPORT_QUALIFYING_QUESTIONS];
+}
+
 function levenshtein(a: string, b: string): number {
   const m = a.length;
   const n = b.length;
@@ -2217,6 +2251,7 @@ export class CompaniesService {
     user: CrmAuthUser,
     companyId: number,
     refresh = false,
+    qualifyingQuestions?: string[],
   ) {
     if (!Number.isFinite(companyId) || companyId <= 0) {
       throw new BadRequestException('Invalid company ID.');
@@ -2244,6 +2279,19 @@ export class CompaniesService {
     }
 
     const isRetail = Number(company.erp_company_id) === 7;
+    const questions = sanitizeQualifyingQuestions(qualifyingQuestions, isRetail);
+    const qualifyingSchemaBlock =
+      questions.length > 0
+        ? [
+            `  "qualifying_answers": [`,
+            ...questions.map(
+              (q, i) =>
+                `    { "question": ${JSON.stringify(q)}, "status": "YES" | "NO" | "UNKNOWN", "answer": "Short verified answer or Not found", "evidence_url": "https://... or null" }${i < questions.length - 1 ? ',' : ''}`,
+            ),
+            `  ],`,
+          ].join('\n')
+        : `  "qualifying_answers": [],`;
+
     const prompt = [
       isRetail
         ? `You are a B2B & hospitality sales intelligence researcher for Earthfoam Sri Lanka (manufacturer of natural & GOLS-certified organic latex mattresses, toppers, pillows, and cushions for hotels, villas, furniture stores, and retail buyers in Sri Lanka).`
@@ -2270,12 +2318,7 @@ export class CompaniesService {
       `  "business_model": "e.g. DTC Mattress Brand / Mattress Manufacturer / Bedding Retailer / Hotel or Villa Group / Furniture Store",`,
       `  "products_sold": ["3 to 6 concise product categories they sell"],`,
       `  "latex_organic_signals": "1 concise sentence on whether they already sell natural latex, organic, or GOLS/GOTS bedding.",`,
-      `  "qualifying_answers": [`,
-      `    { "question": "Sells natural/organic latex bedding?", "status": "YES" | "NO" | "UNKNOWN", "answer": "Short verified answer or Not found", "evidence_url": "https://... or null" },`,
-      `    { "question": "Mentions GOLS, GOTS, OEKO-TEX, or Eco-Institut?", "status": "YES" | "NO" | "UNKNOWN", "answer": "List verified certifications or Not found", "evidence_url": "https://... or null" },`,
-      `    { "question": "Business model (OEM / DTC Brand / Retailer / Hospitality)", "status": "YES" | "NO" | "UNKNOWN", "answer": "Short verified answer or Not found", "evidence_url": "https://... or null" },`,
-      `    { "question": "Price tier & product breadth", "status": "YES" | "NO" | "UNKNOWN", "answer": "e.g. Mid-to-luxury; mattresses, toppers, pillows or Not found", "evidence_url": "https://... or null" }`,
-      `  ],`,
+      qualifyingSchemaBlock,
       `  "recommended_earthfoam_products": ["2 to 4 Earthfoam products to pitch: e.g. GOLS Organic Latex Cores, Natural Latex Toppers, Latex Sheets, Contour/Shredded Pillows"],`,
       `  "pitch_angle": "1-2 concise sentences on the best B2B pitch angle for Earthfoam.",`,
       `  "suggested_subject": "Concise 5-8 word B2B email subject line tailored to them.",`,
@@ -2363,6 +2406,82 @@ export class CompaniesService {
     };
   }
 
+  async updateCompanyQualifyingAnswers(
+    user: CrmAuthUser,
+    companyId: number,
+    body: { qualifying_answers: any[] },
+  ) {
+    if (!Number.isFinite(companyId) || companyId <= 0) {
+      throw new BadRequestException('Invalid company ID.');
+    }
+    const vis = buildCompanyVisibilityWhere(user, 'c', null);
+    const compRows = await this.db.query<any[]>(
+      `SELECT c.id FROM crm_companies c WHERE c.id = ? AND ${vis.sql} LIMIT 1`,
+      [companyId, ...vis.params],
+    );
+    if (!compRows?.[0]) {
+      throw new NotFoundException('Company not found or access denied.');
+    }
+    await this.ensureAiResearchTable();
+
+    const rows = await this.db.query<any[]>(
+      `SELECT icp_score, icp_tier, research_json, model, researched_at
+       FROM crm_company_ai_research
+       WHERE company_id = ?
+       LIMIT 1`,
+      [companyId],
+    );
+    const existingRow = rows?.[0];
+    let researchObj: any = {};
+    if (existingRow?.research_json) {
+      try {
+        researchObj = JSON.parse(existingRow.research_json);
+      } catch {
+        researchObj = {};
+      }
+    }
+
+    const sanitized = (Array.isArray(body?.qualifying_answers) ? body.qualifying_answers : [])
+      .slice(0, 8)
+      .map((q: any) => {
+        const st = String(q?.status || 'UNKNOWN').trim().toUpperCase();
+        return {
+          question: String(q?.question || '').trim().slice(0, 200),
+          status: st === 'YES' || st === 'NO' ? st : 'UNKNOWN',
+          answer: String(q?.answer || 'Not found').trim().slice(0, 300) || 'Not found',
+          evidence_url: sanitizeHttpUrl(q?.evidence_url),
+          verified_by_user: Boolean(q?.verified_by_user),
+        };
+      })
+      .filter((q: any) => q.question);
+
+    researchObj.qualifying_answers = sanitized;
+
+    await this.db.execute(
+      `INSERT INTO crm_company_ai_research
+         (company_id, icp_score, icp_tier, research_json, model, researched_by)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         research_json = VALUES(research_json),
+         researched_by = VALUES(researched_by),
+         researched_at = CURRENT_TIMESTAMP`,
+      [
+        companyId,
+        Number(existingRow?.icp_score || 0),
+        String(existingRow?.icp_tier || 'MEDIUM'),
+        JSON.stringify(researchObj),
+        existingRow?.model || 'manual',
+        user.id,
+      ],
+    );
+
+    return {
+      cached: true,
+      company_id: companyId,
+      research: researchObj,
+    };
+  }
+
   private aiProspectHistoryTableReady = false;
 
   private async ensureAiProspectHistoryTable() {
@@ -2430,6 +2549,7 @@ export class CompaniesService {
       excludeNames?: string[];
       lookalikeCompanyIds?: number[];
       division?: number;
+      qualifyingQuestions?: string[];
     },
   ) {
     await this.ensureAiProspectHistoryTable();
@@ -2570,6 +2690,14 @@ export class CompaniesService {
           ].join('\n')
         : '';
 
+    const criteriaQuestions = sanitizeQualifyingQuestions(body?.qualifyingQuestions, orgId === 7);
+    const criteriaContext =
+      criteriaQuestions.length > 0
+        ? `QUALIFYING CRITERIA TO PRIORITIZE (favor companies that satisfy these):\n${criteriaQuestions
+            .map((q) => `- ${q}`)
+            .join('\n')}`
+        : '';
+
     const prompt = [
       orgId === 7
         ? `You are a B2B & hospitality lead generation assistant for Earthfoam Sri Lanka (manufacturer of natural & organic latex mattresses, toppers, pillows, and cushions for Sri Lankan hotels, villas, furniture stores, and retailers).`
@@ -2577,6 +2705,7 @@ export class CompaniesService {
       `Use Google Search to find ${count} real, currently active B2B companies matching this request:`,
       queryText ? `Query: "${queryText}"` : `Query: "Find lookalike prospects similar to our reference customers below."`,
       lookalikeContext,
+      criteriaContext,
       countryFilter ? `Target Country/Region: "${countryFilter}"` : '',
       combinedExcludes.length > 0
         ? `IMPORTANT: DO NOT include any of these companies (already in CRM or previously shown/dismissed — find completely fresh alternatives instead): ${combinedExcludes.slice(0, 120).join(', ')}`
@@ -2732,12 +2861,28 @@ export class CompaniesService {
       website?: string;
       country?: string;
       summary?: string;
+      qualifyingQuestions?: string[];
+      division?: number;
     },
   ) {
     const name = String(body?.name || '').trim();
     if (!name) {
       throw new BadRequestException('Company name is required for deep dive.');
     }
+
+    const isRetail = Number(body?.division || user.erp_company_id) === 7;
+    const questions = sanitizeQualifyingQuestions(body?.qualifyingQuestions, isRetail);
+    const qualifyingSchemaBlock =
+      questions.length > 0
+        ? [
+            `  "qualifying_answers": [`,
+            ...questions.map(
+              (q, i) =>
+                `    { "question": ${JSON.stringify(q)}, "status": "YES" | "NO" | "UNKNOWN", "answer": "Short verified answer or Not found", "evidence_url": "https://... or null" }${i < questions.length - 1 ? ',' : ''}`,
+            ),
+            `  ],`,
+          ].join('\n')
+        : `  "qualifying_answers": [],`;
 
     const prompt = [
       `You are a B2B marketing & sales intelligence researcher for Earthfoam (Sri Lankan manufacturer of GOLS-certified organic & natural latex foam cores, sheets, mattress toppers, and pillows).`,
@@ -2756,12 +2901,7 @@ export class CompaniesService {
       `  "recent_news": [`,
       `    { "headline": "Short headline", "date": "Year or Month Year", "summary": "1 concise sentence." }`,
       `  ],`,
-      `  "qualifying_answers": [`,
-      `    { "question": "Sells natural/organic latex bedding?", "status": "YES" | "NO" | "UNKNOWN", "answer": "Short verified answer or Not found", "evidence_url": "https://... or null" },`,
-      `    { "question": "Mentions GOLS, GOTS, OEKO-TEX, or Eco-Institut?", "status": "YES" | "NO" | "UNKNOWN", "answer": "List verified certifications or Not found", "evidence_url": "https://... or null" },`,
-      `    { "question": "Business model (OEM / DTC Brand / Retailer / Hospitality)", "status": "YES" | "NO" | "UNKNOWN", "answer": "Short verified answer or Not found", "evidence_url": "https://... or null" },`,
-      `    { "question": "Price tier & product breadth", "status": "YES" | "NO" | "UNKNOWN", "answer": "Short verified answer or Not found", "evidence_url": "https://... or null" }`,
-      `  ],`,
+      qualifyingSchemaBlock,
       `  "marketing_hooks": ["3 to 4 actionable talking points / marketing angles our team can use when reaching out."],`,
       `  "target_audience": "1 concise sentence describing who buys from them.",`,
       `  "products_and_certifications": ["Products and certifications like GOLS, GOTS, OEKO-TEX, CertiPUR-US if mentioned."],`,
