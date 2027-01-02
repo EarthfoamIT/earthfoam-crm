@@ -909,6 +909,27 @@ export class AdminService {
       compVis.params,
     );
 
+    const byCity = await this.db.query<any[]>(
+      `SELECT
+        TRIM(c.city) AS city,
+        COUNT(DISTINCT c.id) AS company_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'CURRENT' THEN c.id END) AS current_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'SAMPLE' THEN c.id END) AS sample_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'POTENTIAL' THEN c.id END) AS potential_count,
+        COUNT(DISTINCT CASE WHEN o.status = 'OPEN' AND o.deleted_at IS NULL THEN o.id END) AS open_opp_count,
+        COALESCE(SUM(CASE WHEN o.status = 'OPEN' AND o.deleted_at IS NULL THEN o.amount_usd ELSE 0 END), 0) AS open_opp_usd
+       FROM crm_companies c
+       LEFT JOIN crm_opportunities o ON o.company_id = c.id
+       WHERE ${compVis.sql}
+         AND c.city IS NOT NULL
+         AND TRIM(c.city) <> ''
+         AND LOWER(TRIM(c.city)) <> 'please select'
+       GROUP BY TRIM(c.city)
+       ORDER BY company_count DESC
+       LIMIT 60`,
+      compVis.params,
+    );
+
     const byCloseMonth = await this.db.query<any[]>(
       `SELECT
         COALESCE(DATE_FORMAT(o.expected_close_date, '%Y-%m'), 'NO_DATE') AS month_key,
@@ -1003,7 +1024,7 @@ export class AdminService {
       );
     }
 
-    return { companyStats, oppStats, byCountry, byRegion, byStage, byCloseMonth, repWorkload };
+    return { companyStats, oppStats, byCountry, byRegion, byCity, byStage, byCloseMonth, repWorkload };
   }
 
   async getCloseMonthDeals(user: CrmAuthUser, monthKey: string, division?: number | null) {

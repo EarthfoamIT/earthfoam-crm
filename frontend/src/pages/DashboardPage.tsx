@@ -8,6 +8,7 @@ import { useAuth } from '@/context/AuthContext';
 import { canAccess } from '@/lib/permissions';
 import { Button, Card, Modal, Skeleton, StatusChip } from '@/components/ui';
 import { WorldMapCard } from '@/components/WorldMapCard';
+import { SriLankaMapCard } from '@/components/SriLankaMapCard';
 import { DashboardAiBrief } from '@/components/DashboardAiBrief';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -73,6 +74,8 @@ export const DashboardPage: React.FC = () => {
   const byStage: any[] = data?.byStage || [];
   const maxStageTotal = Math.max(1, ...byStage.map((s) => Number(s.total_usd || 0)));
   const repWorkload: any[] = data?.repWorkload || [];
+  const byCity: any[] = data?.byCity || [];
+  const isRetail = division === 7 || (user?.role !== 'SUPER_ADMIN' && user?.erp_company_id === 7);
 
   const divisionLabel =
     division === 7 ? 'Retail Division' : division === 3 ? 'Export Division' : 'All Divisions';
@@ -579,17 +582,73 @@ export const DashboardPage: React.FC = () => {
         )}
       </Card>
 
-      {/* Side-by-side Interactive Global Map & Region/Country Breakdown */}
+      {/* Side-by-side Interactive Map (Sri Lanka for Retail, Global for Export/All) & Breakdown */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
         <div className="lg:col-span-7">
-          <WorldMapCard
-            byCountry={data?.byCountry || []}
-            onSelectCountry={(country) =>
-              navigate(`/companies?country=${encodeURIComponent(country)}`)
-            }
-          />
+          {isRetail ? (
+            <SriLankaMapCard
+              byCity={byCity}
+              totalSriLanka={Number(cs.total_companies || 0)}
+              onSelectCity={() => navigate('/companies?country=Sri%20Lanka')}
+            />
+          ) : (
+            <WorldMapCard
+              byCountry={data?.byCountry || []}
+              onSelectCountry={(country) =>
+                navigate(`/companies?country=${encodeURIComponent(country)}`)
+              }
+            />
+          )}
         </div>
         <div className="lg:col-span-5">
+          {isRetail ? (
+            <Card
+              title="Accounts by City (Sri Lanka)"
+              subtitle="Top retail locations · Click any city to view accounts"
+            >
+              {isLoading ? (
+                <div className="space-y-2">
+                  {Array.from({ length: 5 }).map((_, i) => (
+                    <div
+                      key={`sk-city-${i}`}
+                      className="p-2.5 rounded-xl bg-surface-subtle border border-border-subtle flex items-center justify-between gap-2"
+                    >
+                      <Skeleton className="h-3.5 w-28" />
+                      <Skeleton className="h-5 w-16 rounded-full" />
+                    </div>
+                  ))}
+                </div>
+              ) : byCity.length === 0 ? (
+                <div className="py-8 text-center text-xs text-muted">
+                  No city data recorded yet.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                  {byCity.map((row: any) => (
+                    <button
+                      key={row.city}
+                      onClick={() => navigate('/companies?country=Sri%20Lanka')}
+                      className="w-full p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle text-left flex items-center justify-between gap-2 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-ink truncate">{row.city}</div>
+                        <div className="text-[11px] text-muted">
+                          {row.company_count} accounts
+                          {Number(row.open_opp_usd || 0) > 0
+                            ? ` · ${formatCompactUsd(Number(row.open_opp_usd))} open`
+                            : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <StatusChip label={`${row.current_count} Cur`} tone="success" />
+                        <StatusChip label={`${row.potential_count} Pot`} tone="brand" />
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </Card>
+          ) : (
           <Card
             title={breakdownView === 'region' ? 'Accounts by Region' : 'Accounts by Country'}
             subtitle={
@@ -692,6 +751,7 @@ export const DashboardPage: React.FC = () => {
               </div>
             )}
           </Card>
+          )}
         </div>
       </div>
 
