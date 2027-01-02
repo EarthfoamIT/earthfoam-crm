@@ -7,6 +7,14 @@ import {
   splitCsv,
 } from '../common/visibility.util';
 
+function sanitizeHttpUrl(raw?: string | null): string | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(s)) return `https://${s}`;
+  return null;
+}
+
 function levenshteinDist(a: string, b: string): number {
   const m = a.length;
   const n = b.length;
@@ -276,9 +284,11 @@ export class ContactsService {
     const companyId = body?.company_id ? Number(body.company_id) : null;
     const email = body?.email ? String(body.email).trim().toLowerCase() : null;
     const phone = body?.phone ? String(body.phone).trim() : null;
+    const whatsappNumber = body?.whatsapp_number ? String(body.whatsapp_number).trim() : null;
+    const linkedin = sanitizeHttpUrl(body?.linkedin);
 
-    if (!email && !phone) {
-      throw new BadRequestException('Either an email address or a phone number is required.');
+    if (!email && !phone && !whatsappNumber) {
+      throw new BadRequestException('Either an email address, phone number, or WhatsApp number is required.');
     }
 
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -307,9 +317,9 @@ export class ContactsService {
 
     const res = await this.db.execute(
       `INSERT INTO crm_contacts
-        (company_id, erp_company_id, full_name, title, role_tag, email, phone, country, region, lead_source,
+        (company_id, erp_company_id, full_name, title, role_tag, email, phone, whatsapp_number, linkedin, country, region, lead_source,
          owner_id, team_id, visibility, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         companyId,
         erpCompanyId,
@@ -318,6 +328,8 @@ export class ContactsService {
         body?.role_tag || 'OTHER',
         email,
         phone,
+        whatsappNumber,
+        linkedin,
         country,
         region,
         body?.lead_source || null,
@@ -444,11 +456,15 @@ export class ContactsService {
       fields.push('email = ?');
       params.push(email);
     }
-    for (const col of ['title', 'role_tag', 'phone', 'country', 'region', 'lead_source', 'status', 'notes']) {
+    for (const col of ['title', 'role_tag', 'phone', 'whatsapp_number', 'country', 'region', 'lead_source', 'status', 'notes']) {
       if (body[col] !== undefined) {
         fields.push(`${col} = ?`);
         params.push(body[col] === '' ? null : body[col]);
       }
+    }
+    if (body.linkedin !== undefined) {
+      fields.push('linkedin = ?');
+      params.push(sanitizeHttpUrl(body.linkedin));
     }
     for (const fk of ['company_id', 'owner_id']) {
       if (body[fk] !== undefined) {

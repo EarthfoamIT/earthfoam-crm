@@ -669,6 +669,9 @@ export class CompaniesService {
     const finalCity = body?.city ? String(body.city).trim() : slLoc.city;
     const finalDistrict = body?.district ? String(body.district).trim() : slLoc.district;
     const finalProvince = body?.province ? String(body.province).trim() : slLoc.province;
+    const companyLinkedin = sanitizeHttpUrl(body?.linkedin);
+    const customerCategory = body?.customer_category ? String(body.customer_category).trim().slice(0, 150) : null;
+    const brandName = body?.brand_name ? String(body.brand_name).trim().slice(0, 150) : null;
     const salesPersonId = body?.sales_person_id ? Number(body.sales_person_id) : user.id;
     const accountHolderId = body?.account_holder_id ? Number(body.account_holder_id) : null;
     const teamId = body?.team_id ? Number(body.team_id) : user.teamIds[0] || null;
@@ -676,15 +679,18 @@ export class CompaniesService {
     return this.db.transaction(async (conn) => {
       const [res]: any = await conn.execute(
         `INSERT INTO crm_companies
-          (erp_company_id, name, normalized_name, customer_type, account_kind, address, city, district, province, country, region, subregion,
-           website, email_domains, sales_person_id, account_holder_id, team_id, visibility, lead_source, notes, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (erp_company_id, name, normalized_name, customer_type, account_kind, customer_category, brand_name,
+           address, city, district, province, country, region, subregion,
+           website, linkedin, email_domains, sales_person_id, account_holder_id, team_id, visibility, lead_source, notes, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           erpCompanyId,
           name,
           normalized,
           customerType,
           accountKind,
+          customerCategory,
+          brandName,
           body?.address || null,
           finalCity || null,
           finalDistrict || null,
@@ -692,7 +698,8 @@ export class CompaniesService {
           country,
           region,
           subregion,
-          body?.website || null,
+          sanitizeHttpUrl(body?.website),
+          companyLinkedin,
           emailDomains || null,
           salesPersonId,
           accountHolderId,
@@ -763,15 +770,17 @@ export class CompaniesService {
         if (!fullName) continue;
         const em = pc?.email ? String(pc.email).trim().toLowerCase() : null;
         const ph = pc?.phone ? String(pc.phone).trim() : null;
-        if (!em && !ph) {
+        const wa = pc?.whatsapp_number ? String(pc.whatsapp_number).trim() : null;
+        const li = sanitizeHttpUrl(pc?.linkedin);
+        if (!em && !ph && !wa) {
           throw new BadRequestException(
-            `Contact "${fullName}" requires either an email address or a phone number.`,
+            `Contact "${fullName}" requires either an email address, phone number, or WhatsApp number.`,
           );
         }
         await conn.execute(
           `INSERT INTO crm_contacts
-            (company_id, erp_company_id, full_name, title, role_tag, email, phone, country, region, owner_id, team_id, visibility)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (company_id, erp_company_id, full_name, title, role_tag, email, phone, whatsapp_number, linkedin, country, region, owner_id, team_id, visibility)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             companyId,
             erpCompanyId,
@@ -780,6 +789,8 @@ export class CompaniesService {
             pc?.role_tag || (i === 0 ? 'PRIMARY' : 'OTHER'),
             em,
             ph,
+            wa,
+            li,
             country,
             region,
             salesPersonId,
@@ -814,6 +825,8 @@ export class CompaniesService {
     for (const col of [
       'customer_type',
       'account_kind',
+      'customer_category',
+      'brand_name',
       'address',
       'city',
       'district',
@@ -821,7 +834,6 @@ export class CompaniesService {
       'country',
       'region',
       'subregion',
-      'website',
       'visibility',
       'lead_source',
       'notes',
@@ -830,6 +842,14 @@ export class CompaniesService {
         fields.push(`${col} = ?`);
         params.push(body[col] === '' ? null : body[col]);
       }
+    }
+    if (body.website !== undefined) {
+      fields.push('website = ?');
+      params.push(sanitizeHttpUrl(body.website));
+    }
+    if (body.linkedin !== undefined) {
+      fields.push('linkedin = ?');
+      params.push(sanitizeHttpUrl(body.linkedin));
     }
     if (
       body.city !== undefined &&

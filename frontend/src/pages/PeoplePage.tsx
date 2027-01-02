@@ -7,6 +7,19 @@ import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { canAccess } from '@/lib/permissions';
 import { Button, DataTable, Modal, SearchSelect, StatusChip, customerTypeTone } from '@/components/ui';
+
+function safeHttpUrl(raw?: string | null): string | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(s)) return `https://${s}`;
+  return null;
+}
+
+function waUrl(raw?: string | null): string | null {
+  const digits = String(raw || '').replace(/[^\d]/g, '');
+  return digits.length >= 7 ? `https://wa.me/${digits}` : null;
+}
 import type { HeaderFilterValue } from '@/components/ui/DataTable';
 import { formatDate } from '@/lib/date';
 
@@ -72,6 +85,8 @@ export const PeoplePage: React.FC = () => {
     role_tag: 'PRIMARY',
     email: '',
     phone: '',
+    whatsapp_number: '',
+    linkedin: '',
     country: 'Canada',
     lead_source: 'Exhibition',
     notes: '',
@@ -206,6 +221,40 @@ export const PeoplePage: React.FC = () => {
       { id: 'email', accessorKey: 'email', header: 'Email', cell: ({ getValue }) => getValue() || '—' },
       { id: 'phone', accessorKey: 'phone', header: 'Phone', cell: ({ getValue }) => getValue() || '—' },
       {
+        id: 'whatsapp_number',
+        accessorKey: 'whatsapp_number',
+        header: 'WhatsApp / LinkedIn',
+        cell: ({ row }) => {
+          const wa = waUrl(row.original.whatsapp_number);
+          const li = safeHttpUrl(row.original.linkedin);
+          if (!wa && !li) return '—';
+          return (
+            <div className="flex items-center gap-2 text-xs" onClick={(e) => e.stopPropagation()}>
+              {wa ? (
+                <a
+                  href={wa}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[#067647] font-semibold hover:underline"
+                >
+                  WA: {row.original.whatsapp_number}
+                </a>
+              ) : null}
+              {li ? (
+                <a
+                  href={li}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-brand-text font-semibold hover:underline"
+                >
+                  LinkedIn
+                </a>
+              ) : null}
+            </div>
+          );
+        },
+      },
+      {
         id: 'effective_country',
         accessorKey: 'effective_country',
         header: 'Country',
@@ -272,8 +321,8 @@ export const PeoplePage: React.FC = () => {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!form.email.trim() && !form.phone.trim()) {
-      setError('Either an email address or a phone number is required.');
+    if (!form.email.trim() && !form.phone.trim() && !form.whatsapp_number.trim()) {
+      setError('Either an email address, phone number, or WhatsApp number is required.');
       return;
     }
     setSaving(true);
@@ -290,6 +339,8 @@ export const PeoplePage: React.FC = () => {
         role_tag: 'PRIMARY',
         email: '',
         phone: '',
+        whatsapp_number: '',
+        linkedin: '',
         country: 'Canada',
         lead_source: 'Exhibition',
         notes: '',
@@ -313,6 +364,8 @@ export const PeoplePage: React.FC = () => {
         title: editingContact.title,
         email: editingContact.email,
         phone: editingContact.phone,
+        whatsapp_number: editingContact.whatsapp_number,
+        linkedin: editingContact.linkedin,
         company_id: editingContact.company_id || null,
         role_tag: editingContact.role_tag,
         country: editingContact.effective_country || editingContact.country,
@@ -510,6 +563,28 @@ export const PeoplePage: React.FC = () => {
                 />
               </div>
               <div>
+                <label className="font-bold text-ink block mb-1">WhatsApp Number</label>
+                <input
+                  value={editingContact.whatsapp_number || ''}
+                  onChange={(e) =>
+                    setEditingContact({ ...editingContact, whatsapp_number: e.target.value })
+                  }
+                  placeholder="+94 77..."
+                  className="w-full h-8 rounded-lg border border-border px-2.5"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-ink block mb-1">LinkedIn URL</label>
+                <input
+                  value={editingContact.linkedin || ''}
+                  onChange={(e) =>
+                    setEditingContact({ ...editingContact, linkedin: e.target.value })
+                  }
+                  placeholder="https://linkedin.com/in/..."
+                  className="w-full h-8 rounded-lg border border-border px-2.5"
+                />
+              </div>
+              <div>
                 <label className="font-bold text-ink block mb-1">Role</label>
                 <select
                   value={editingContact.role_tag || 'OTHER'}
@@ -662,6 +737,24 @@ export const PeoplePage: React.FC = () => {
               <input
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+              />
+            </div>
+            <div>
+              <label className="font-bold text-ink block mb-1">WhatsApp Number</label>
+              <input
+                value={form.whatsapp_number}
+                onChange={(e) => setForm({ ...form, whatsapp_number: e.target.value })}
+                placeholder="+94 77..."
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+              />
+            </div>
+            <div>
+              <label className="font-bold text-ink block mb-1">LinkedIn URL</label>
+              <input
+                value={form.linkedin}
+                onChange={(e) => setForm({ ...form, linkedin: e.target.value })}
+                placeholder="https://linkedin.com/in/..."
                 className="w-full h-8 rounded-lg border border-border px-2.5"
               />
             </div>

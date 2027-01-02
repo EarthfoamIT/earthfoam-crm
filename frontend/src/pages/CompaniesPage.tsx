@@ -44,6 +44,19 @@ import { CompanyAiResearch } from '@/components/CompanyAiResearch';
 import { formatDate, formatDateTime } from '@/lib/date';
 import { normalizeThreadSubject } from '@/lib/emailFormat';
 
+function safeHttpUrl(raw?: string | null): string | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(s)) return `https://${s}`;
+  return null;
+}
+
+function waUrl(raw?: string | null): string | null {
+  const digits = String(raw || '').replace(/[^\d]/g, '');
+  return digits.length >= 7 ? `https://wa.me/${digits}` : null;
+}
+
 type DrawerTab = 'overview' | 'emails' | 'opportunities' | 'erp' | 'activity';
 
 export const CompaniesPage: React.FC = () => {
@@ -130,9 +143,13 @@ export const CompaniesPage: React.FC = () => {
     name: '',
     account_kind: 'BUSINESS' as 'BUSINESS' | 'INDIVIDUAL',
     customer_type: 'POTENTIAL',
+    customer_category: '',
+    brand_name: '',
     country: 'Canada',
     city: '',
+    address: '',
     website: '',
+    linkedin: '',
     email_domains: '',
     visibility: 'TEAM',
     shared_team_ids: [] as string[],
@@ -431,6 +448,12 @@ export const CompaniesPage: React.FC = () => {
       { id: 'region', accessorKey: 'region', header: 'Region', cell: ({ getValue }) => getValue() || '—' },
       { id: 'city', accessorKey: 'city', header: 'City', cell: ({ getValue }) => getValue() || '—' },
       {
+        id: 'customer_category',
+        accessorKey: 'customer_category',
+        header: 'Category',
+        cell: ({ getValue }) => getValue() || '—',
+      },
+      {
         id: 'sales_person_name',
         accessorKey: 'sales_person_name',
         header: 'Sales Person',
@@ -521,9 +544,13 @@ export const CompaniesPage: React.FC = () => {
         name: form.name,
         account_kind: form.account_kind,
         customer_type: form.customer_type,
+        customer_category: form.customer_category,
+        brand_name: form.brand_name,
         country: form.country,
         city: form.city,
+        address: form.address,
         website: form.account_kind === 'INDIVIDUAL' ? '' : form.website,
+        linkedin: form.linkedin,
         email_domains: form.account_kind === 'INDIVIDUAL' ? '' : form.email_domains,
         visibility: form.visibility,
         shared_team_ids: form.shared_team_ids.map(Number),
@@ -550,8 +577,12 @@ export const CompaniesPage: React.FC = () => {
       setForm((prev) => ({
         ...prev,
         name: '',
+        customer_category: '',
+        brand_name: '',
         city: '',
+        address: '',
         website: '',
+        linkedin: '',
         email_domains: '',
         contacts: [{ full_name: '', title: '', role_tag: 'PRIMARY', email: '', phone: '' }],
       }));
@@ -574,10 +605,14 @@ export const CompaniesPage: React.FC = () => {
       await api.patch(`/companies/${selectedId}`, {
         name: editForm.name,
         customer_type: editForm.customer_type,
+        customer_category: editForm.customer_category,
+        brand_name: editForm.brand_name,
         country: editForm.country,
         region: editForm.region,
         city: editForm.city,
+        address: editForm.address,
         website: editForm.website,
+        linkedin: editForm.linkedin,
         email_domains: editForm.email_domains,
         sales_person_id: editForm.sales_person_id || null,
         account_holder_id: editForm.account_holder_id || null,
@@ -1034,6 +1069,53 @@ export const CompaniesPage: React.FC = () => {
                         className="w-full h-8 rounded-lg border border-border px-2.5"
                       />
                     </div>
+                    <div className="sm:col-span-2">
+                      <label className="font-bold text-ink block mb-1">Address</label>
+                      <input
+                        value={editForm.address || ''}
+                        onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
+                        placeholder="Street address..."
+                        className="w-full h-8 rounded-lg border border-border px-2.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-ink block mb-1">Category</label>
+                      <input
+                        value={editForm.customer_category || ''}
+                        onChange={(e) =>
+                          setEditForm({ ...editForm, customer_category: e.target.value })
+                        }
+                        placeholder="e.g. Hotel, Villa, Mattress Brand"
+                        className="w-full h-8 rounded-lg border border-border px-2.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-ink block mb-1">Brand Name</label>
+                      <input
+                        value={editForm.brand_name || ''}
+                        onChange={(e) => setEditForm({ ...editForm, brand_name: e.target.value })}
+                        placeholder="e.g. Brand / Chain name"
+                        className="w-full h-8 rounded-lg border border-border px-2.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-ink block mb-1">Website</label>
+                      <input
+                        value={editForm.website || ''}
+                        onChange={(e) => setEditForm({ ...editForm, website: e.target.value })}
+                        placeholder="https://..."
+                        className="w-full h-8 rounded-lg border border-border px-2.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-ink block mb-1">Company LinkedIn</label>
+                      <input
+                        value={editForm.linkedin || ''}
+                        onChange={(e) => setEditForm({ ...editForm, linkedin: e.target.value })}
+                        placeholder="https://linkedin.com/company/..."
+                        className="w-full h-8 rounded-lg border border-border px-2.5"
+                      />
+                    </div>
                     <div>
                       <label className="font-bold text-ink block mb-1">Sales Person</label>
                       <SearchSelect
@@ -1153,7 +1235,56 @@ export const CompaniesPage: React.FC = () => {
                     <div>
                       <div className="text-muted font-semibold">Website</div>
                       <div className="font-bold text-brand-text truncate">
-                        {detail.company.website || '—'}
+                        {safeHttpUrl(detail.company.website) ? (
+                          <a
+                            href={safeHttpUrl(detail.company.website)!}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="hover:underline"
+                          >
+                            {detail.company.website}
+                          </a>
+                        ) : (
+                          '—'
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-muted font-semibold">LinkedIn</div>
+                      <div className="font-bold text-brand-text truncate">
+                        {safeHttpUrl(detail.company.linkedin) ? (
+                          <a
+                            href={safeHttpUrl(detail.company.linkedin)!}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="hover:underline"
+                          >
+                            View Profile
+                          </a>
+                        ) : (
+                          '—'
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-muted font-semibold">Category / Brand</div>
+                      <div className="font-bold text-ink truncate">
+                        {[detail.company.customer_category, detail.company.brand_name]
+                          .filter(Boolean)
+                          .join(' · ') || '—'}
+                      </div>
+                    </div>
+                    <div className="col-span-2">
+                      <div className="text-muted font-semibold">Address</div>
+                      <div className="font-semibold text-ink break-words">
+                        {[
+                          detail.company.address,
+                          detail.company.city,
+                          detail.company.district ? `${detail.company.district} District` : '',
+                          detail.company.province ? `${detail.company.province} Province` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(', ') || '—'}
                       </div>
                     </div>
                   </div>
@@ -1180,6 +1311,8 @@ export const CompaniesPage: React.FC = () => {
                               title: '',
                               email: '',
                               phone: '',
+                              whatsapp_number: '',
+                              linkedin: '',
                               role_tag: 'PRIMARY',
                               do_not_email: 0,
                             })
@@ -1203,8 +1336,30 @@ export const CompaniesPage: React.FC = () => {
                                 <span className="font-normal text-muted">· {ct.title}</span>
                               ) : null}
                             </div>
-                            <div className="text-[11px] text-muted truncate">
-                              {[ct.email, ct.phone].filter(Boolean).join(' · ') || 'No contact info'}
+                            <div className="text-[11px] text-muted flex items-center gap-2 flex-wrap">
+                              {ct.email ? <span>{ct.email}</span> : null}
+                              {ct.phone ? <span>· {ct.phone}</span> : null}
+                              {waUrl(ct.whatsapp_number) ? (
+                                <a
+                                  href={waUrl(ct.whatsapp_number)!}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-[#067647] font-semibold hover:underline"
+                                >
+                                  WhatsApp: {ct.whatsapp_number}
+                                </a>
+                              ) : null}
+                              {safeHttpUrl(ct.linkedin) ? (
+                                <a
+                                  href={safeHttpUrl(ct.linkedin)!}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-brand-text font-semibold hover:underline"
+                                >
+                                  LinkedIn
+                                </a>
+                              ) : null}
+                              {!ct.email && !ct.phone && !ct.whatsapp_number ? 'No contact info' : null}
                             </div>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
@@ -1855,6 +2010,26 @@ export const CompaniesPage: React.FC = () => {
                 />
               </div>
               <div>
+                <label className="font-bold text-ink block mb-1">WhatsApp Number</label>
+                <input
+                  value={contactModal.whatsapp_number || ''}
+                  onChange={(e) =>
+                    setContactModal({ ...contactModal, whatsapp_number: e.target.value })
+                  }
+                  placeholder="+94 77..."
+                  className="w-full h-8 rounded-lg border border-border px-2.5"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-ink block mb-1">LinkedIn URL</label>
+                <input
+                  value={contactModal.linkedin || ''}
+                  onChange={(e) => setContactModal({ ...contactModal, linkedin: e.target.value })}
+                  placeholder="https://linkedin.com/in/..."
+                  className="w-full h-8 rounded-lg border border-border px-2.5"
+                />
+              </div>
+              <div>
                 <label className="font-bold text-ink block mb-1">Role</label>
                 <select
                   value={contactModal.role_tag || 'OTHER'}
@@ -2037,6 +2212,53 @@ export const CompaniesPage: React.FC = () => {
                   className="w-full h-8 rounded-lg border border-border px-2.5"
                 />
               )}
+            </div>
+            <div className="sm:col-span-2">
+              <label className="font-bold text-ink block mb-1">Address</label>
+              <input
+                value={form.address}
+                onChange={(e) => setForm({ ...form, address: e.target.value })}
+                placeholder="Street address..."
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+              />
+            </div>
+            <div>
+              <label className="font-bold text-ink block mb-1">Category</label>
+              <input
+                value={form.customer_category}
+                onChange={(e) => setForm({ ...form, customer_category: e.target.value })}
+                placeholder="e.g. Hotel, Villa, Mattress Brand"
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+              />
+            </div>
+            <div>
+              <label className="font-bold text-ink block mb-1">Brand Name</label>
+              <input
+                value={form.brand_name}
+                onChange={(e) => setForm({ ...form, brand_name: e.target.value })}
+                placeholder="Optional brand / chain"
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+              />
+            </div>
+            {form.account_kind === 'BUSINESS' ? (
+              <div>
+                <label className="font-bold text-ink block mb-1">Website</label>
+                <input
+                  value={form.website}
+                  onChange={(e) => setForm({ ...form, website: e.target.value })}
+                  placeholder="https://..."
+                  className="w-full h-8 rounded-lg border border-border px-2.5"
+                />
+              </div>
+            ) : null}
+            <div>
+              <label className="font-bold text-ink block mb-1">LinkedIn</label>
+              <input
+                value={form.linkedin}
+                onChange={(e) => setForm({ ...form, linkedin: e.target.value })}
+                placeholder="https://linkedin.com/..."
+                className="w-full h-8 rounded-lg border border-border px-2.5"
+              />
             </div>
             <div>
               <label className="font-bold text-ink block mb-1">Visibility</label>
