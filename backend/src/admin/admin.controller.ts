@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { CurrentUser, JwtAuthGuard, Roles, RolesGuard } from '../auth/auth.guard';
 import { CrmAuthUser } from '../common/visibility.util';
+import { SL_CITIES, SL_DISTRICTS_TO_PROVINCE } from '../common/sri-lanka-geo.util';
 import { ErpBridgeService } from '../erp-bridge/erp-bridge.service';
 import { AdminService } from './admin.service';
 
@@ -15,6 +16,16 @@ export class AdminController {
   @Get('countries')
   getCountries() {
     return this.admin.getCountries();
+  }
+
+  @Get('sl-locations')
+  getSriLankaLocations() {
+    const provinces = Array.from(new Set(Object.values(SL_DISTRICTS_TO_PROVINCE)));
+    const districts = Object.entries(SL_DISTRICTS_TO_PROVINCE).map(([district, province]) => ({
+      district,
+      province,
+    }));
+    return { cities: SL_CITIES, districts, provinces };
   }
 
   @Get('stages')

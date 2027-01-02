@@ -180,12 +180,25 @@ export const CompaniesPage: React.FC = () => {
     queryFn: async () => (await api.get('/teams')).data,
   });
 
+  const { data: slLocations } = useQuery({
+    queryKey: ['sl-locations'],
+    staleTime: Infinity,
+    queryFn: async () => (await api.get('/sl-locations')).data,
+  });
+
+  const provinceFilter = searchParams.get('province') || '';
+  const districtFilter = searchParams.get('district') || '';
+  const cityFilter = searchParams.get('city') || '';
+
   const { data: companies = [], isLoading } = useQuery({
-    queryKey: ['companies', division, search],
+    queryKey: ['companies', division, search, provinceFilter, districtFilter, cityFilter],
     queryFn: async () => {
       const params = new URLSearchParams();
       if (division) params.set('division', String(division));
       if (search.trim()) params.set('search', search.trim());
+      if (provinceFilter) params.set('province', provinceFilter);
+      if (districtFilter) params.set('district', districtFilter);
+      if (cityFilter) params.set('city', cityFilter);
       return (await api.get(`/companies?${params.toString()}`)).data;
     },
   });
@@ -303,6 +316,18 @@ export const CompaniesPage: React.FC = () => {
         : countries;
     return list.map((c: any) => ({ value: c.country, label: c.country, sublabel: c.region }));
   }, [countries, selectedRegions]);
+  const slCityOptions = useMemo(() => {
+    const list: any[] = slLocations?.cities || [];
+    return list.map((c: any) => ({
+      value: c.city,
+      label: c.city,
+      sublabel: `${c.district} · ${c.province} Province`,
+    }));
+  }, [slLocations]);
+
+  const isLocalOnly =
+    division === 7 || (user?.role !== 'SUPER_ADMIN' && user?.erp_company_id === 7);
+
   const userOptions = useMemo(
     () => users.map((u: any) => ({ value: String(u.id), label: u.full_name, sublabel: u.email })),
     [users],
@@ -712,6 +737,30 @@ export const CompaniesPage: React.FC = () => {
               placeholder="Search company, person, city..."
               className="h-7 rounded-full border border-border px-3 text-xs bg-surface-subtle focus:outline-none focus:border-brand w-52"
             />
+            {provinceFilter || districtFilter || cityFilter ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = new URLSearchParams(searchParams);
+                  next.delete('province');
+                  next.delete('district');
+                  next.delete('city');
+                  setSearchParams(next, { replace: true });
+                }}
+                className="inline-flex items-center gap-1 h-7 rounded-full bg-brand-bg text-brand-text px-2.5 text-xs font-bold hover:opacity-90"
+              >
+                <span>
+                  {[
+                    provinceFilter ? `Province: ${provinceFilter}` : '',
+                    districtFilter ? `District: ${districtFilter}` : '',
+                    cityFilter ? `City: ${cityFilter}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+                <span aria-hidden="true">×</span>
+              </button>
+            ) : null}
             <button
               type="button"
               aria-pressed={onlyMine}
@@ -960,11 +1009,21 @@ export const CompaniesPage: React.FC = () => {
                     </div>
                     <div>
                       <label className="font-bold text-ink block mb-1">City</label>
-                      <input
-                        value={editForm.city || ''}
-                        onChange={(e) => setEditForm({ ...editForm, city: e.target.value })}
-                        className="w-full h-8 rounded-lg border border-border px-2.5"
-                      />
+                      {Number(detail.company.erp_company_id) === 7 ||
+                      detail.company.country === 'Sri Lanka' ? (
+                        <SearchSelect
+                          value={editForm.city || ''}
+                          onChange={(val) => setEditForm({ ...editForm, city: val })}
+                          options={slCityOptions}
+                          placeholder="Select Sri Lanka city..."
+                        />
+                      ) : (
+                        <input
+                          value={editForm.city || ''}
+                          onChange={(e) => setEditForm({ ...editForm, city: e.target.value })}
+                          className="w-full h-8 rounded-lg border border-border px-2.5"
+                        />
+                      )}
                     </div>
                     <div>
                       <label className="font-bold text-ink block mb-1">Corporate Email Domains</label>
@@ -1959,6 +2018,17 @@ export const CompaniesPage: React.FC = () => {
                 placeholder="Select country..."
               />
             </div>
+            {isLocalOnly || Number(form.erp_company_id) === 7 ? (
+              <div>
+                <label className="font-bold text-ink block mb-1">City (Sri Lanka)</label>
+                <SearchSelect
+                  value={form.city}
+                  onChange={(val) => setForm({ ...form, city: val })}
+                  options={slCityOptions}
+                  placeholder="Search Sri Lanka city..."
+                />
+              </div>
+            ) : null}
             <div>
               <label className="font-bold text-ink block mb-1">Visibility</label>
               <select

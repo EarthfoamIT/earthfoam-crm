@@ -912,6 +912,8 @@ export class AdminService {
     const byCity = await this.db.query<any[]>(
       `SELECT
         TRIM(c.city) AS city,
+        MAX(c.district) AS district,
+        MAX(c.province) AS province,
         COUNT(DISTINCT c.id) AS company_count,
         COUNT(DISTINCT CASE WHEN c.customer_type = 'CURRENT' THEN c.id END) AS current_count,
         COUNT(DISTINCT CASE WHEN c.customer_type = 'SAMPLE' THEN c.id END) AS sample_count,
@@ -927,6 +929,41 @@ export class AdminService {
        GROUP BY TRIM(c.city)
        ORDER BY company_count DESC
        LIMIT 60`,
+      compVis.params,
+    );
+
+    const byDistrict = await this.db.query<any[]>(
+      `SELECT
+        c.district,
+        MAX(c.province) AS province,
+        COUNT(DISTINCT c.id) AS company_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'CURRENT' THEN c.id END) AS current_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'SAMPLE' THEN c.id END) AS sample_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'POTENTIAL' THEN c.id END) AS potential_count,
+        COUNT(DISTINCT CASE WHEN o.status = 'OPEN' AND o.deleted_at IS NULL THEN o.id END) AS open_opp_count,
+        COALESCE(SUM(CASE WHEN o.status = 'OPEN' AND o.deleted_at IS NULL THEN o.amount_usd ELSE 0 END), 0) AS open_opp_usd
+       FROM crm_companies c
+       LEFT JOIN crm_opportunities o ON o.company_id = c.id
+       WHERE ${compVis.sql} AND c.district IS NOT NULL AND c.district <> ''
+       GROUP BY c.district
+       ORDER BY company_count DESC`,
+      compVis.params,
+    );
+
+    const byProvince = await this.db.query<any[]>(
+      `SELECT
+        c.province,
+        COUNT(DISTINCT c.id) AS company_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'CURRENT' THEN c.id END) AS current_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'SAMPLE' THEN c.id END) AS sample_count,
+        COUNT(DISTINCT CASE WHEN c.customer_type = 'POTENTIAL' THEN c.id END) AS potential_count,
+        COUNT(DISTINCT CASE WHEN o.status = 'OPEN' AND o.deleted_at IS NULL THEN o.id END) AS open_opp_count,
+        COALESCE(SUM(CASE WHEN o.status = 'OPEN' AND o.deleted_at IS NULL THEN o.amount_usd ELSE 0 END), 0) AS open_opp_usd
+       FROM crm_companies c
+       LEFT JOIN crm_opportunities o ON o.company_id = c.id
+       WHERE ${compVis.sql} AND c.province IS NOT NULL AND c.province <> ''
+       GROUP BY c.province
+       ORDER BY company_count DESC`,
       compVis.params,
     );
 
@@ -1024,7 +1061,18 @@ export class AdminService {
       );
     }
 
-    return { companyStats, oppStats, byCountry, byRegion, byCity, byStage, byCloseMonth, repWorkload };
+    return {
+      companyStats,
+      oppStats,
+      byCountry,
+      byRegion,
+      byProvince,
+      byDistrict,
+      byCity,
+      byStage,
+      byCloseMonth,
+      repWorkload,
+    };
   }
 
   async getCloseMonthDeals(user: CrmAuthUser, monthKey: string, division?: number | null) {

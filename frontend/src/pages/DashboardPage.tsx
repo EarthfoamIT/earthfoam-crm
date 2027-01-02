@@ -8,7 +8,7 @@ import { useAuth } from '@/context/AuthContext';
 import { canAccess } from '@/lib/permissions';
 import { Button, Card, Modal, Skeleton, StatusChip } from '@/components/ui';
 import { WorldMapCard } from '@/components/WorldMapCard';
-import { SriLankaMapCard } from '@/components/SriLankaMapCard';
+import { SriLankaMapCard, type SriLankaMapLevel } from '@/components/SriLankaMapCard';
 import { DashboardAiBrief } from '@/components/DashboardAiBrief';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -33,6 +33,7 @@ export const DashboardPage: React.FC = () => {
   const canViewCampaigns = canAccess(user, 'campaigns', 'VIEW');
   const navigate = useNavigate();
   const [breakdownView, setBreakdownView] = useState<'region' | 'country'>('region');
+  const [slLevel, setSlLevel] = useState<SriLankaMapLevel>('district');
   const [selectedMonth, setSelectedMonth] = useState<any | null>(null);
 
   const { data, isLoading } = useQuery({
@@ -75,6 +76,8 @@ export const DashboardPage: React.FC = () => {
   const maxStageTotal = Math.max(1, ...byStage.map((s) => Number(s.total_usd || 0)));
   const repWorkload: any[] = data?.repWorkload || [];
   const byCity: any[] = data?.byCity || [];
+  const byDistrict: any[] = data?.byDistrict || [];
+  const byProvince: any[] = data?.byProvince || [];
   const isRetail = division === 7 || (user?.role !== 'SUPER_ADMIN' && user?.erp_company_id === 7);
 
   const divisionLabel =
@@ -587,9 +590,21 @@ export const DashboardPage: React.FC = () => {
         <div className="lg:col-span-7">
           {isRetail ? (
             <SriLankaMapCard
+              level={slLevel}
+              onLevelChange={setSlLevel}
+              byProvince={byProvince}
+              byDistrict={byDistrict}
               byCity={byCity}
               totalSriLanka={Number(cs.total_companies || 0)}
-              onSelectCity={() => navigate('/companies?country=Sri%20Lanka')}
+              onSelectProvince={(prov) =>
+                navigate(`/companies?province=${encodeURIComponent(prov)}`)
+              }
+              onSelectDistrict={(dist) =>
+                navigate(`/companies?district=${encodeURIComponent(dist)}`)
+              }
+              onSelectCity={(city) =>
+                navigate(`/companies?city=${encodeURIComponent(city)}`)
+              }
             />
           ) : (
             <WorldMapCard
@@ -603,8 +618,32 @@ export const DashboardPage: React.FC = () => {
         <div className="lg:col-span-5">
           {isRetail ? (
             <Card
-              title="Accounts by City (Sri Lanka)"
-              subtitle="Top retail locations · Click any city to view accounts"
+              title={`Accounts by ${
+                slLevel === 'province'
+                  ? 'Province'
+                  : slLevel === 'district'
+                    ? 'District'
+                    : 'City'
+              } (Sri Lanka)`}
+              subtitle={`Click any ${slLevel} to view matching retail accounts`}
+              headerAction={
+                <div className="inline-flex rounded-lg bg-surface-subtle p-0.5 border border-border-subtle">
+                  {(['province', 'district', 'city'] as SriLankaMapLevel[]).map((lvl) => (
+                    <button
+                      key={lvl}
+                      type="button"
+                      onClick={() => setSlLevel(lvl)}
+                      className={`px-2 py-1 rounded-md text-[11px] font-semibold capitalize transition-colors ${
+                        slLevel === lvl
+                          ? 'bg-white text-ink shadow-sm'
+                          : 'text-muted hover:text-ink'
+                      }`}
+                    >
+                      {lvl}
+                    </button>
+                  ))}
+                </div>
+              }
             >
               {isLoading ? (
                 <div className="space-y-2">
@@ -618,35 +657,71 @@ export const DashboardPage: React.FC = () => {
                     </div>
                   ))}
                 </div>
-              ) : byCity.length === 0 ? (
-                <div className="py-8 text-center text-xs text-muted">
-                  No city data recorded yet.
-                </div>
-              ) : (
-                <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
-                  {byCity.map((row: any) => (
-                    <button
-                      key={row.city}
-                      onClick={() => navigate('/companies?country=Sri%20Lanka')}
-                      className="w-full p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle text-left flex items-center justify-between gap-2 transition-colors"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-ink truncate">{row.city}</div>
-                        <div className="text-[11px] text-muted">
-                          {row.company_count} accounts
-                          {Number(row.open_opp_usd || 0) > 0
-                            ? ` · ${formatCompactUsd(Number(row.open_opp_usd))} open`
-                            : ''}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <StatusChip label={`${row.current_count} Cur`} tone="success" />
-                        <StatusChip label={`${row.potential_count} Pot`} tone="brand" />
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
+              ) : (() => {
+                const rows =
+                  slLevel === 'province'
+                    ? byProvince
+                    : slLevel === 'district'
+                      ? byDistrict
+                      : byCity;
+                if (rows.length === 0) {
+                  return (
+                    <div className="py-8 text-center text-xs text-muted">
+                      No {slLevel} data recorded yet.
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                    {rows.map((row: any) => {
+                      const label =
+                        slLevel === 'province'
+                          ? row.province
+                          : slLevel === 'district'
+                            ? row.district
+                            : row.city;
+                      const sub =
+                        slLevel === 'district' && row.province
+                          ? `${row.province} Province`
+                          : slLevel === 'city' && row.district
+                            ? `${row.district}${row.province ? ` · ${row.province}` : ''}`
+                            : null;
+                      return (
+                        <button
+                          key={label}
+                          onClick={() =>
+                            navigate(
+                              `/companies?${
+                                slLevel === 'province'
+                                  ? 'province'
+                                  : slLevel === 'district'
+                                    ? 'district'
+                                    : 'city'
+                              }=${encodeURIComponent(label)}`,
+                            )
+                          }
+                          className="w-full p-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-border-subtle text-left flex items-center justify-between gap-2 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-ink truncate">{label}</div>
+                            <div className="text-[11px] text-muted truncate">
+                              {sub ? `${sub} · ` : ''}
+                              {row.company_count} accounts
+                              {Number(row.open_opp_usd || 0) > 0
+                                ? ` · ${formatCompactUsd(Number(row.open_opp_usd))} open`
+                                : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <StatusChip label={`${row.current_count} Cur`} tone="success" />
+                            <StatusChip label={`${row.potential_count} Pot`} tone="brand" />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </Card>
           ) : (
           <Card

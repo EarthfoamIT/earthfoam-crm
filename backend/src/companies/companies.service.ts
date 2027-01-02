@@ -15,6 +15,7 @@ import {
   splitCsv,
 } from '../common/visibility.util';
 import { reserveDailyTextAiQuota } from '../common/ai-quota.util';
+import { resolveSriLankaLocation } from '../common/sri-lanka-geo.util';
 
 function sanitizeHttpUrl(raw?: string | null): string | null {
   const s = String(raw || '').trim();
@@ -275,6 +276,24 @@ export class CompaniesService {
     if (countries.length > 0) {
       clauses.push(`c.country IN (${countries.map(() => '?').join(',')})`);
       params.push(...countries);
+    }
+
+    const provinces = splitCsv(query.province);
+    if (provinces.length > 0) {
+      clauses.push(`c.province IN (${provinces.map(() => '?').join(',')})`);
+      params.push(...provinces);
+    }
+
+    const districts = splitCsv(query.district);
+    if (districts.length > 0) {
+      clauses.push(`c.district IN (${districts.map(() => '?').join(',')})`);
+      params.push(...districts);
+    }
+
+    const cities = splitCsv(query.city);
+    if (cities.length > 0) {
+      clauses.push(`c.city IN (${cities.map(() => '?').join(',')})`);
+      params.push(...cities);
     }
 
     const types = splitCsv(query.customerType);
@@ -643,6 +662,13 @@ export class CompaniesService {
     const customerType = body?.customer_type || 'POTENTIAL';
     const accountKind: 'BUSINESS' | 'INDIVIDUAL' =
       String(body?.account_kind || '').toUpperCase() === 'INDIVIDUAL' ? 'INDIVIDUAL' : 'BUSINESS';
+    const slLoc =
+      erpCompanyId === 7 || country === 'Sri Lanka'
+        ? resolveSriLankaLocation(body?.city, body?.address)
+        : { city: body?.city || null, district: null, province: null };
+    const finalCity = body?.city ? String(body.city).trim() : slLoc.city;
+    const finalDistrict = body?.district ? String(body.district).trim() : slLoc.district;
+    const finalProvince = body?.province ? String(body.province).trim() : slLoc.province;
     const salesPersonId = body?.sales_person_id ? Number(body.sales_person_id) : user.id;
     const accountHolderId = body?.account_holder_id ? Number(body.account_holder_id) : null;
     const teamId = body?.team_id ? Number(body.team_id) : user.teamIds[0] || null;
@@ -650,9 +676,9 @@ export class CompaniesService {
     return this.db.transaction(async (conn) => {
       const [res]: any = await conn.execute(
         `INSERT INTO crm_companies
-          (erp_company_id, name, normalized_name, customer_type, account_kind, address, city, country, region, subregion,
+          (erp_company_id, name, normalized_name, customer_type, account_kind, address, city, district, province, country, region, subregion,
            website, email_domains, sales_person_id, account_holder_id, team_id, visibility, lead_source, notes, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           erpCompanyId,
           name,
@@ -660,7 +686,9 @@ export class CompaniesService {
           customerType,
           accountKind,
           body?.address || null,
-          body?.city || null,
+          finalCity || null,
+          finalDistrict || null,
+          finalProvince || null,
           country,
           region,
           subregion,
@@ -788,6 +816,8 @@ export class CompaniesService {
       'account_kind',
       'address',
       'city',
+      'district',
+      'province',
       'country',
       'region',
       'subregion',
@@ -800,6 +830,15 @@ export class CompaniesService {
         fields.push(`${col} = ?`);
         params.push(body[col] === '' ? null : body[col]);
       }
+    }
+    if (
+      body.city !== undefined &&
+      body.district === undefined &&
+      (Number(detail?.company?.erp_company_id) === 7 || detail?.company?.country === 'Sri Lanka')
+    ) {
+      const slLoc = resolveSriLankaLocation(body.city, body.address ?? detail?.company?.address);
+      fields.push('district = ?', 'province = ?');
+      params.push(slLoc.district, slLoc.province);
     }
     if (body.email_domains !== undefined) {
       const { valid, blocked } = sanitizeEmailDomains(body.email_domains);
@@ -1065,11 +1104,16 @@ export class CompaniesService {
               ? 'INDIVIDUAL'
               : 'BUSINESS';
 
+          const slLoc =
+            div === 7 || country === 'Sri Lanka'
+              ? resolveSriLankaLocation(erp.city, fullAddr)
+              : { city: erp.city || null, district: null, province: null };
+
           const res = await this.db.execute(
             `INSERT INTO crm_companies
               (erp_company_id, erp_customer_id, erp_customer_code, name, normalized_name, customer_type, account_kind,
-               address, city, country, region, subregion, email_domains, team_id, visibility, lead_source, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TEAM', 'ERP Sync', ?)`,
+               address, city, district, province, country, region, subregion, email_domains, team_id, visibility, lead_source, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TEAM', 'ERP Sync', ?)`,
             [
               div,
               erpId,
@@ -1079,7 +1123,9 @@ export class CompaniesService {
               customerType,
               inferredKind,
               fullAddr || null,
-              erp.city || null,
+              slLoc.city || erp.city || null,
+              slLoc.district,
+              slLoc.province,
               country,
               region,
               subregion,
