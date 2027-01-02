@@ -21,14 +21,7 @@ function extractErrorMessage(err: any): string {
 
 const api = axios.create({
   baseURL: '/api',
-});
-
-api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('ef_crm_token');
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  return config;
+  withCredentials: true,
 });
 
 api.interceptors.response.use(
@@ -36,9 +29,10 @@ api.interceptors.response.use(
   (err) => {
     const status = Number(err?.response?.status || 0);
     const method = String(err?.config?.method || 'get').toLowerCase();
+    const url = String(err?.config?.url || '');
     const serverMsg = extractErrorMessage(err);
 
-    if (status === 401 && window.location.pathname !== '/login') {
+    if (status === 401 && !url.includes('/auth/me') && window.location.pathname !== '/login') {
       localStorage.removeItem('ef_crm_token');
       window.location.href = '/login';
     } else if (status === 403) {

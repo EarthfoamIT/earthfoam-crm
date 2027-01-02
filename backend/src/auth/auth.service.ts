@@ -436,10 +436,12 @@ export class AuthService implements OnModuleInit {
     state?: string,
     error?: string,
     req?: Request,
-  ): Promise<string> {
+  ): Promise<{ redirectUrl: string; token?: string }> {
     const frontendUrl = this.config.get<string>('FRONTEND_URL', 'http://localhost:5173');
     if (error || !code || !state) {
-      return `${frontendUrl}/login?google_error=${encodeURIComponent(error || 'Google sign-in was cancelled.')}`;
+      return {
+        redirectUrl: `${frontendUrl}/login?google_error=${encodeURIComponent(error || 'Google sign-in was cancelled.')}`,
+      };
     }
 
     try {
@@ -483,9 +485,11 @@ export class AuthService implements OnModuleInit {
       );
       const user = rows?.[0];
       if (!user || !user.is_active) {
-        return `${frontendUrl}/login?google_error=${encodeURIComponent(
-          `Your email (${email}) is not invited to Earthfoam CRM. Contact your Admin.`,
-        )}`;
+        return {
+          redirectUrl: `${frontendUrl}/login?google_error=${encodeURIComponent(
+            `Your email (${email}) is not invited to Earthfoam CRM. Contact your Admin.`,
+          )}`,
+        };
       }
 
       await this.db.execute(`UPDATE crm_users SET last_login_at = NOW() WHERE id = ?`, [user.id]);
@@ -531,9 +535,11 @@ export class AuthService implements OnModuleInit {
         { expiresIn: this.config.get<string>('JWT_EXPIRES_IN', '7d') as any },
       );
 
-      return `${frontendUrl}/login#google_token=${token}`;
+      return { redirectUrl: `${frontendUrl}/`, token };
     } catch (err: any) {
-      return `${frontendUrl}/login?google_error=${encodeURIComponent(err?.message || 'Google sign-in failed.')}`;
+      return {
+        redirectUrl: `${frontendUrl}/login?google_error=${encodeURIComponent(err?.message || 'Google sign-in failed.')}`,
+      };
     }
   }
 }

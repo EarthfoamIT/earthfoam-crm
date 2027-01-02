@@ -31,9 +31,8 @@ interface AuthContextValue {
   dismissNewDeviceAlert: () => void;
   setDivision: (div: number | null) => void;
   login: (email: string, password: string) => Promise<void>;
-  loginWithToken: (token: string) => Promise<void>;
   refreshProfile: () => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -45,11 +44,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [newDeviceAlert, setNewDeviceAlert] = useState<NewDeviceAlert | null>(null);
 
   useEffect(() => {
-    const token = localStorage.getItem('ef_crm_token');
-    if (!token) {
-      setLoading(false);
-      return;
-    }
+    // Clean up any legacy localStorage token from prior builds
+    localStorage.removeItem('ef_crm_token');
     api
       .get('/auth/me')
       .then((res) => {
@@ -58,29 +54,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setDivision(res.data.erp_company_id ?? 3);
         }
       })
-      .catch(() => localStorage.removeItem('ef_crm_token'))
+      .catch(() => {
+        setUser(null);
+      })
       .finally(() => setLoading(false));
   }, []);
 
   const login = async (email: string, password: string) => {
     const { data } = await api.post('/auth/login', { email, password });
-    localStorage.setItem('ef_crm_token', data.token);
     setUser(data.user);
     setNewDeviceAlert(data.new_device_alert || null);
     if (data.user.role !== 'SUPER_ADMIN') {
       setDivision(data.user.erp_company_id ?? 3);
-    } else {
-      setDivision(null);
-    }
-  };
-
-  const loginWithToken = async (token: string) => {
-    localStorage.setItem('ef_crm_token', token);
-    const { data } = await api.get('/auth/me');
-    setUser(data);
-    setNewDeviceAlert(null);
-    if (data.role !== 'SUPER_ADMIN') {
-      setDivision(data.erp_company_id ?? 3);
     } else {
       setDivision(null);
     }
@@ -93,7 +78,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const dismissNewDeviceAlert = () => setNewDeviceAlert(null);
 
-  const logout = () => {
+  const logout = async () => {
+    await api.post('/auth/logout').catch(() => {});
     localStorage.removeItem('ef_crm_token');
     setUser(null);
     setNewDeviceAlert(null);
@@ -110,7 +96,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         dismissNewDeviceAlert,
         setDivision,
         login,
-        loginWithToken,
         refreshProfile,
         logout,
       }}

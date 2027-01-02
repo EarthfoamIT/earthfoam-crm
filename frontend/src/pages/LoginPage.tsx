@@ -6,7 +6,7 @@ import api from '@/lib/api';
 import { Lock, Mail } from 'lucide-react';
 
 export const LoginPage: React.FC = () => {
-  const { login, loginWithToken } = useAuth();
+  const { login } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const isLocalDev =
@@ -19,19 +19,6 @@ export const LoginPage: React.FC = () => {
   const [googleLoading, setGoogleLoading] = useState(false);
 
   useEffect(() => {
-    const hash = window.location.hash || '';
-    if (hash.startsWith('#google_token=')) {
-      const token = hash.slice('#google_token='.length);
-      window.history.replaceState(null, '', '/login');
-      if (token) {
-        setGoogleLoading(true);
-        loginWithToken(token)
-          .then(() => navigate('/'))
-          .catch(() => setError('Google sign-in failed. Please try again.'))
-          .finally(() => setGoogleLoading(false));
-      }
-      return;
-    }
     const gErr = searchParams.get('google_error');
     if (gErr) {
       setError(gErr);
@@ -39,7 +26,7 @@ export const LoginPage: React.FC = () => {
       next.delete('google_error');
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, setSearchParams, loginWithToken, navigate]);
+  }, [searchParams, setSearchParams]);
 
   const handleGoogleLogin = async () => {
     setError('');

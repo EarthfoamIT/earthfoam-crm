@@ -34,6 +34,22 @@ export const CurrentUser = createParamDecorator(
   },
 );
 
+function extractCookie(cookieHeader: string | undefined, name: string): string {
+  if (!cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === name) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return '';
+}
+
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
   constructor(
@@ -44,9 +60,14 @@ export class JwtAuthGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest();
+    const cookieToken = extractCookie(
+      typeof req.headers['cookie'] === 'string' ? req.headers['cookie'] : undefined,
+      'ef_crm_session',
+    );
     const authHeader = String(req.headers['authorization'] || '');
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!token) throw new UnauthorizedException('Missing bearer token.');
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const token = cookieToken || bearerToken;
+    if (!token) throw new UnauthorizedException('Missing authentication token.');
 
     let payload: any;
     try {

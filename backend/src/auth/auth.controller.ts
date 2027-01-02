@@ -4,13 +4,51 @@ import { AuthService } from './auth.service';
 import { CurrentUser, JwtAuthGuard } from './auth.guard';
 import { CrmAuthUser } from '../common/visibility.util';
 
+const SESSION_COOKIE_NAME = 'ef_crm_session';
+const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isSecureRequest(req: Request): boolean {
+  const proto = String(req.headers?.['x-forwarded-proto'] || '').toLowerCase();
+  return Boolean(req.secure || proto.includes('https') || process.env.NODE_ENV === 'production');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string) {
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: isSecureRequest(req),
+    sameSite: 'lax',
+    path: '/',
+    maxAge: SESSION_MAX_AGE_MS,
+  });
+}
+
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Post('login')
-  login(@Req() req: Request, @Body() body: { email: string; password: string }) {
-    return this.auth.login(body?.email, body?.password, req);
+  async login(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Body() body: { email: string; password: string },
+  ) {
+    const result = await this.auth.login(body?.email, body?.password, req);
+    setSessionCookie(req, res, result.token);
+    return {
+      new_device_alert: result.new_device_alert,
+      user: result.user,
+    };
+  }
+
+  @Post('logout')
+  logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    res.clearCookie(SESSION_COOKIE_NAME, {
+      httpOnly: true,
+      secure: isSecureRequest(req),
+      sameSite: 'lax',
+      path: '/',
+    });
+    return { ok: true };
   }
 
   @Get('google/url')
@@ -26,7 +64,10 @@ export class AuthController {
     @Query('state') state?: string,
     @Query('error') error?: string,
   ) {
-    const redirectUrl = await this.auth.handleGoogleCallback(code, state, error, req);
+    const { redirectUrl, token } = await this.auth.handleGoogleCallback(code, state, error, req);
+    if (token) {
+      setSessionCookie(req, res, token);
+    }
     return res.redirect(redirectUrl);
   }
 
