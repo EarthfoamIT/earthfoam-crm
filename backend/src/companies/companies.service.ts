@@ -16,6 +16,7 @@ import {
   splitCsv,
 } from '../common/visibility.util';
 import { reserveDailyTextAiQuota } from '../common/ai-quota.util';
+import { logSecurityEvent, validateAiBusinessIntent } from '../common/security.util';
 import { resolveSriLankaLocation } from '../common/sri-lanka-geo.util';
 
 function parseStrictHttpUrl(raw: unknown, label: string): string | null {
@@ -1053,8 +1054,17 @@ export class CompaniesService {
   }
 
   async softDelete(user: CrmAuthUser, id: number) {
-    await this.getOne(user, id);
+    const { company } = await this.getOne(user, id);
     await this.db.execute(`UPDATE crm_companies SET deleted_at = NOW() WHERE id = ?`, [id]);
+    await logSecurityEvent(this.db, {
+      eventType: 'COMPANY_DELETED',
+      severity: 'WARNING',
+      actorUserId: user.id,
+      actorEmail: user.email,
+      targetType: 'COMPANY',
+      targetId: id,
+      targetLabel: company?.name || `#${id}`,
+    });
     return { ok: true, id };
   }
 
@@ -1620,6 +1630,15 @@ export class CompaniesService {
     }
     const nextVal = isPrivate ? 1 : 0;
     await this.db.execute(`UPDATE crm_emails SET is_private = ? WHERE id = ?`, [nextVal, emailId]);
+    await logSecurityEvent(this.db, {
+      eventType: 'EMAIL_PRIVACY_CHANGED',
+      severity: 'INFO',
+      actorUserId: user.id,
+      actorEmail: user.email,
+      targetType: 'EMAIL',
+      targetId: emailId,
+      details: { is_private: nextVal, company_id: email.company_id },
+    });
     return { id: emailId, is_private: nextVal };
   }
 
@@ -1639,6 +1658,16 @@ export class CompaniesService {
       `UPDATE crm_emails SET is_private = ? WHERE company_id = ? AND thread_key = ?`,
       [nextVal, companyId, cleanKey],
     );
+    await logSecurityEvent(this.db, {
+      eventType: 'EMAIL_PRIVACY_CHANGED',
+      severity: 'INFO',
+      actorUserId: user.id,
+      actorEmail: user.email,
+      targetType: 'THREAD',
+      targetId: companyId,
+      targetLabel: cleanKey,
+      details: { is_private: nextVal, updated: Number(res?.affectedRows || 0) },
+    });
     return {
       company_id: companyId,
       thread_key: cleanKey,
@@ -1714,6 +1743,17 @@ export class CompaniesService {
          VALUES (?, 'NOTE', 'Merged Duplicate Company', ?, ?)`,
         [targetId, `Merged "${src.name}" (#${sourceId}) into "${tgt.name}" (#${targetId}).`, user.id],
       );
+
+      await logSecurityEvent(this.db, {
+        eventType: 'COMPANY_MERGED',
+        severity: 'WARNING',
+        actorUserId: user.id,
+        actorEmail: user.email,
+        targetType: 'COMPANY',
+        targetId,
+        targetLabel: `${src.name} -> ${tgt.name}`,
+        details: { source_id: sourceId, target_id: targetId },
+      });
 
       return this.getOne(user, targetId);
     });
@@ -2654,6 +2694,30 @@ export class CompaniesService {
       throw new BadRequestException(
         'Please enter a prospecting prompt or select at least 1 reference customer.',
       );
+    }
+
+    if (queryText) {
+      const intent = validateAiBusinessIntent(queryText, 'prospecting');
+      if (!intent.allowed) {
+        await logSecurityEvent(this.db, {
+          eventType: 'AI_OFF_TOPIC_BLOCKED',
+          severity: 'WARNING',
+          actorUserId: user.id,
+          actorEmail: user.email,
+          targetType: 'AI_PROSPECTING',
+          targetLabel: queryText.slice(0, 200),
+          details: { reason: intent.reason },
+        });
+        throw new BadRequestException(intent.reason);
+      }
+      await logSecurityEvent(this.db, {
+        eventType: 'AI_PROSPECT_SEARCH',
+        severity: 'INFO',
+        actorUserId: user.id,
+        actorEmail: user.email,
+        targetType: 'AI_PROSPECTING',
+        targetLabel: queryText.slice(0, 200),
+      });
     }
     const orgId =
       Number(body?.division) === 7 || Number(body?.division) === 3

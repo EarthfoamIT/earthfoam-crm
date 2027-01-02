@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { CurrentUser, JwtAuthGuard, Roles, RolesGuard } from '../auth/auth.guard';
 import { CrmAuthUser } from '../common/visibility.util';
 import { SL_CITIES, SL_DISTRICTS_TO_PROVINCE } from '../common/sri-lanka-geo.util';
@@ -111,6 +112,48 @@ export class AdminController {
   @Get('users/:id/accessible-companies')
   getUserAccessibleCompanies(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
     return this.admin.getUserAccessibleCompanies(user, Number(id));
+  }
+
+  @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
+  @Post('users/:id/unlock')
+  unlockUser(@CurrentUser() user: CrmAuthUser, @Param('id') id: string) {
+    return this.admin.unlockUser(user, Number(id));
+  }
+
+  @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
+  @Get('security/policy')
+  getSecurityPolicy() {
+    return this.admin.getSecurityPolicyForAdmin();
+  }
+
+  @Roles('SUPER_ADMIN')
+  @Put('security/policy')
+  updateSecurityPolicy(@CurrentUser() user: CrmAuthUser, @Body() body: any) {
+    return this.admin.updateSecurityPolicyForAdmin(user, body);
+  }
+
+  @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
+  @Get('security/audit-logs')
+  getSecurityAuditLogs(
+    @CurrentUser() user: CrmAuthUser,
+    @Query() query: Record<string, string>,
+  ) {
+    return this.admin.getSecurityAuditLogs(user, query);
+  }
+
+  @Roles('SUPER_ADMIN', 'DIVISION_ADMIN')
+  @Get('security/audit-logs/export')
+  async exportSecurityAuditLogs(
+    @CurrentUser() user: CrmAuthUser,
+    @Query() query: Record<string, string>,
+    @Res() res: Response,
+  ) {
+    const csv = await this.admin.exportSecurityAuditLogsCsv(user, query);
+    res.set({
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="earthfoam-security-audit-log.csv"',
+    });
+    res.send(csv);
   }
 
   @Get('search')

@@ -8,18 +8,31 @@ export interface CrmUser {
   full_name: string;
   role: 'SUPER_ADMIN' | 'DIVISION_ADMIN' | 'MANAGER' | 'REP';
   erp_company_id: number | null;
+  erp_user_id?: number | null;
+  auth_provider?: 'GOOGLE' | 'PASSWORD' | 'BOTH';
+  password_expired?: boolean;
+  must_change_password?: boolean;
   teams?: { id: number; name: string; region: string }[];
   permissions?: UserPermissions;
   signature_html?: string;
+}
+
+export interface NewDeviceAlert {
+  ip: string | null;
+  user_agent: string | null;
+  detected_at: string;
 }
 
 interface AuthContextValue {
   user: CrmUser | null;
   loading: boolean;
   division: number | null;
+  newDeviceAlert: NewDeviceAlert | null;
+  dismissNewDeviceAlert: () => void;
   setDivision: (div: number | null) => void;
   login: (email: string, password: string) => Promise<void>;
   loginWithToken: (token: string) => Promise<void>;
+  refreshProfile: () => Promise<void>;
   logout: () => void;
 }
 
@@ -29,6 +42,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<CrmUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [division, setDivision] = useState<number | null>(null);
+  const [newDeviceAlert, setNewDeviceAlert] = useState<NewDeviceAlert | null>(null);
 
   useEffect(() => {
     const token = localStorage.getItem('ef_crm_token');
@@ -52,6 +66,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const { data } = await api.post('/auth/login', { email, password });
     localStorage.setItem('ef_crm_token', data.token);
     setUser(data.user);
+    setNewDeviceAlert(data.new_device_alert || null);
     if (data.user.role !== 'SUPER_ADMIN') {
       setDivision(data.user.erp_company_id ?? 3);
     } else {
@@ -63,6 +78,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem('ef_crm_token', token);
     const { data } = await api.get('/auth/me');
     setUser(data);
+    setNewDeviceAlert(null);
     if (data.role !== 'SUPER_ADMIN') {
       setDivision(data.erp_company_id ?? 3);
     } else {
@@ -70,14 +86,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const refreshProfile = async () => {
+    const { data } = await api.get('/auth/me');
+    setUser(data);
+  };
+
+  const dismissNewDeviceAlert = () => setNewDeviceAlert(null);
+
   const logout = () => {
     localStorage.removeItem('ef_crm_token');
     setUser(null);
+    setNewDeviceAlert(null);
     window.location.href = '/login';
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, division, setDivision, login, loginWithToken, logout }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        loading,
+        division,
+        newDeviceAlert,
+        dismissNewDeviceAlert,
+        setDivision,
+        login,
+        loginWithToken,
+        refreshProfile,
+        logout,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

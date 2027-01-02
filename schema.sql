@@ -25,12 +25,16 @@ CREATE TABLE `crm_users` (
   `erp_sales_code` VARCHAR(30) NULL,
   `auth_provider` ENUM('GOOGLE', 'PASSWORD', 'BOTH') NOT NULL DEFAULT 'GOOGLE',
   `password_hash` VARCHAR(255) NULL,
+  `password_changed_at` DATETIME NULL,
   `managed_regions` VARCHAR(500) NULL COMMENT 'Comma-separated regions for MANAGER role',
   `managed_countries` VARCHAR(500) NULL COMMENT 'Comma-separated countries for MANAGER role',
   `permissions_json` TEXT NULL COMMENT 'Per-module access levels (companies, people, opportunities, campaigns)',
   `avatar_url` VARCHAR(500) NULL,
   `signature_html` MEDIUMTEXT NULL COMMENT 'Per-user HTML email signature',
   `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+  `failed_login_attempts` INT NOT NULL DEFAULT 0,
+  `locked_until` DATETIME NULL,
+  `must_change_password` TINYINT(1) NOT NULL DEFAULT 0,
   `invite_token_hash` VARCHAR(255) NULL,
   `invite_expires_at` DATETIME NULL,
   `last_login_at` DATETIME NULL,
@@ -40,6 +44,67 @@ CREATE TABLE `crm_users` (
   UNIQUE KEY `uq_crm_users_email` (`email`),
   KEY `idx_crm_users_erp_user` (`erp_user_id`),
   KEY `idx_crm_users_division` (`erp_company_id`)
+) ENGINE=InnoDB;
+
+CREATE TABLE `crm_security_policy` (
+  `id` TINYINT NOT NULL PRIMARY KEY,
+  `min_length` INT NOT NULL DEFAULT 10,
+  `require_uppercase` TINYINT(1) NOT NULL DEFAULT 1,
+  `require_lowercase` TINYINT(1) NOT NULL DEFAULT 1,
+  `require_number` TINYINT(1) NOT NULL DEFAULT 1,
+  `require_symbol` TINYINT(1) NOT NULL DEFAULT 1,
+  `password_history_count` INT NOT NULL DEFAULT 5,
+  `password_rotation_days` INT NOT NULL DEFAULT 90,
+  `max_failed_logins` INT NOT NULL DEFAULT 5,
+  `lockout_minutes` INT NOT NULL DEFAULT 15,
+  `alert_new_device` TINYINT(1) NOT NULL DEFAULT 1,
+  `updated_by` BIGINT UNSIGNED NULL,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+CREATE TABLE `crm_password_history` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT UNSIGNED NOT NULL,
+  `password_hash` VARCHAR(255) NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_pw_hist_user` (`user_id`, `id`),
+  CONSTRAINT `fk_pw_hist_user` FOREIGN KEY (`user_id`) REFERENCES `crm_users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE `crm_user_devices` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT UNSIGNED NOT NULL,
+  `device_hash` VARCHAR(64) NOT NULL,
+  `user_agent` VARCHAR(255) NULL,
+  `ip_address` VARCHAR(64) NULL,
+  `first_seen_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `last_seen_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `is_trusted` TINYINT(1) NOT NULL DEFAULT 1,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_user_device` (`user_id`, `device_hash`),
+  KEY `idx_user_devices_user` (`user_id`),
+  CONSTRAINT `fk_user_device_user` FOREIGN KEY (`user_id`) REFERENCES `crm_users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE `crm_security_audit_logs` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `event_type` VARCHAR(64) NOT NULL,
+  `severity` ENUM('INFO', 'WARNING', 'CRITICAL') NOT NULL DEFAULT 'INFO',
+  `actor_user_id` BIGINT UNSIGNED NULL,
+  `actor_email` VARCHAR(255) NULL,
+  `target_type` VARCHAR(64) NULL,
+  `target_id` VARCHAR(64) NULL,
+  `target_label` VARCHAR(255) NULL,
+  `ip_address` VARCHAR(64) NULL,
+  `user_agent` VARCHAR(255) NULL,
+  `details_json` TEXT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_sec_audit_created` (`created_at`),
+  KEY `idx_sec_audit_event` (`event_type`, `created_at`),
+  KEY `idx_sec_audit_actor` (`actor_user_id`, `created_at`),
+  KEY `idx_sec_audit_severity` (`severity`, `created_at`)
 ) ENGINE=InnoDB;
 
 CREATE TABLE `crm_teams` (

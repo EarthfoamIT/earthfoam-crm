@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { ColumnDef } from '@tanstack/react-table';
-import { Copy, Edit3, Eye, Mail, Plus, RefreshCw, Trash2, Unplug, UserPlus, Users } from 'lucide-react';
+import { Copy, Download, Edit3, Eye, LockOpen, Mail, Plus, RefreshCw, Shield, Trash2, Unplug, UserPlus, Users } from 'lucide-react';
 import api from '@/lib/api';
 import { sanitizeHtml } from '@/lib/sanitizeHtml';
 import { useAuth } from '@/context/AuthContext';
@@ -34,9 +34,18 @@ export const SettingsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'DIVISION_ADMIN';
   const canViewUsersTeams = isAdmin || user?.role === 'MANAGER';
-  const [activeTab, setActiveTab] = useState<'users' | 'email' | 'erp'>(() =>
+  const [activeTab, setActiveTab] = useState<'users' | 'email' | 'erp' | 'security'>(() =>
     searchParams.get('gmail') ? 'email' : canViewUsersTeams ? 'users' : 'email',
   );
+
+  // Security & Audit tab state
+  const [policyForm, setPolicyForm] = useState<any>(null);
+  const [policySaving, setPolicySaving] = useState(false);
+  const [policyMsg, setPolicyMsg] = useState('');
+  const [auditCat, setAuditCat] = useState('');
+  const [auditSeverity, setAuditSeverity] = useState('');
+  const [auditSearch, setAuditSearch] = useState('');
+  const [auditPage, setAuditPage] = useState(0);
 
   useEffect(() => {
     if (!canViewUsersTeams && activeTab !== 'email') {
@@ -135,6 +144,31 @@ export const SettingsPage: React.FC = () => {
     queryFn: async () => (await api.get('/users')).data,
   });
 
+  const { data: securityPolicy } = useQuery({
+    queryKey: ['security-policy'],
+    enabled: isAdmin && activeTab === 'security',
+    queryFn: async () => (await api.get('/security/policy')).data,
+  });
+
+  useEffect(() => {
+    if (securityPolicy) setPolicyForm(securityPolicy);
+  }, [securityPolicy]);
+
+  const { data: auditData, isLoading: auditLoading, refetch: refetchAudit } = useQuery({
+    queryKey: ['security-audit-logs', auditCat, auditSeverity, auditSearch, auditPage],
+    enabled: isAdmin && activeTab === 'security',
+    queryFn: async () => {
+      const p = new URLSearchParams({
+        limit: '30',
+        offset: String(auditPage * 30),
+      });
+      if (auditCat) p.set('category', auditCat);
+      if (auditSeverity) p.set('severity', auditSeverity);
+      if (auditSearch.trim()) p.set('search', auditSearch.trim());
+      return (await api.get(`/security/audit-logs?${p.toString()}`)).data;
+    },
+  });
+
   const { data: teams = [] } = useQuery({
     queryKey: ['crm-teams'],
     enabled: canViewUsersTeams,
@@ -168,15 +202,40 @@ export const SettingsPage: React.FC = () => {
         id: 'full_name',
         accessorKey: 'full_name',
         header: 'User',
-        cell: ({ row }) => (
-          <div>
-            <div className="font-bold text-ink">
-              {row.original.full_name}{' '}
-              {!row.original.is_active ? <StatusChip label="Inactive" tone="danger" /> : null}
+        cell: ({ row }) => {
+          const isLocked =
+            row.original.locked_until &&
+            new Date(row.original.locked_until).getTime() > Date.now();
+          return (
+            <div>
+              <div className="font-bold text-ink flex items-center gap-1.5 flex-wrap">
+                <span>{row.original.full_name}</span>
+                {!row.original.is_active ? <StatusChip label="Inactive" tone="danger" /> : null}
+                {isLocked ? (
+                  <>
+                    <StatusChip label="Locked" tone="warning" />
+                    {isAdmin ? (
+                      <button
+                        type="button"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          await api.post(`/users/${row.original.id}/unlock`);
+                          qc.invalidateQueries({ queryKey: ['crm-users'] });
+                        }}
+                        className="inline-flex items-center gap-0.5 text-[10px] font-bold text-brand-text hover:underline"
+                        title="Unlock account"
+                      >
+                        <LockOpen className="w-3 h-3" />
+                        Unlock
+                      </button>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+              <div className="text-[11px] text-muted">{row.original.email}</div>
             </div>
-            <div className="text-[11px] text-muted">{row.original.email}</div>
-          </div>
-        ),
+          );
+        },
       },
       {
         id: 'role',
@@ -404,13 +463,14 @@ export const SettingsPage: React.FC = () => {
           { id: 'users', label: 'Users & Teams', show: canViewUsersTeams },
           { id: 'email', label: 'Email & Signature', show: true },
           { id: 'erp', label: 'ERP Sync', show: isAdmin },
+          { id: 'security', label: 'Security & Audit', show: isAdmin },
         ]
           .filter((t) => t.show)
           .map((t) => (
             <button
               key={t.id}
               type="button"
-              onClick={() => setActiveTab(t.id as 'users' | 'email' | 'erp')}
+              onClick={() => setActiveTab(t.id as 'users' | 'email' | 'erp' | 'security')}
               className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors ${
                 activeTab === t.id
                   ? 'bg-brand-solid text-white'
@@ -421,6 +481,332 @@ export const SettingsPage: React.FC = () => {
             </button>
           ))}
       </div>
+
+      {activeTab === 'security' && isAdmin ? (
+        <div className="space-y-4">
+          <Card
+            title="Password, Lockout & Device Security Policy"
+            subtitle="ISO 27001 A.5.17 / OWASP ASVS aligned controls. Only Super Admins can modify global policy."
+            headerAction={
+              user?.role === 'SUPER_ADMIN' && policyForm ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={policySaving}
+                  onClick={async () => {
+                    setPolicySaving(true);
+                    setPolicyMsg('');
+                    try {
+                      const res = await api.put('/security/policy', policyForm);
+                      setPolicyForm(res.data);
+                      setPolicyMsg('Security policy saved.');
+                      qc.invalidateQueries({ queryKey: ['security-policy'] });
+                      qc.invalidateQueries({ queryKey: ['security-audit-logs'] });
+                    } finally {
+                      setPolicySaving(false);
+                    }
+                  }}
+                >
+                  Save Policy
+                </Button>
+              ) : null
+            }
+          >
+            {policyForm ? (
+              <div className="space-y-3 text-xs">
+                {policyMsg ? (
+                  <div className="p-2 rounded-lg bg-[#DCFCE7] text-[#166534] font-semibold">
+                    {policyMsg}
+                  </div>
+                ) : null}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label className="font-bold text-ink block mb-1">Min Password Length</label>
+                    <input
+                      type="number"
+                      min={8}
+                      max={64}
+                      disabled={user?.role !== 'SUPER_ADMIN'}
+                      value={policyForm.min_length}
+                      onChange={(e) =>
+                        setPolicyForm({ ...policyForm, min_length: Number(e.target.value) })
+                      }
+                      className="w-full h-8 rounded-lg border border-border px-2.5 bg-white disabled:bg-surface-muted"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-ink block mb-1">
+                      Password Rotation (days, 0 = off)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={365}
+                      disabled={user?.role !== 'SUPER_ADMIN'}
+                      value={policyForm.password_rotation_days}
+                      onChange={(e) =>
+                        setPolicyForm({
+                          ...policyForm,
+                          password_rotation_days: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-8 rounded-lg border border-border px-2.5 bg-white disabled:bg-surface-muted"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-ink block mb-1">
+                      Disallow Last N Passwords
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={24}
+                      disabled={user?.role !== 'SUPER_ADMIN'}
+                      value={policyForm.password_history_count}
+                      onChange={(e) =>
+                        setPolicyForm({
+                          ...policyForm,
+                          password_history_count: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-8 rounded-lg border border-border px-2.5 bg-white disabled:bg-surface-muted"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-ink block mb-1">
+                      Max Failed Logins / Lockout (min)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={3}
+                        max={20}
+                        disabled={user?.role !== 'SUPER_ADMIN'}
+                        value={policyForm.max_failed_logins}
+                        onChange={(e) =>
+                          setPolicyForm({
+                            ...policyForm,
+                            max_failed_logins: Number(e.target.value),
+                          })
+                        }
+                        className="w-1/2 h-8 rounded-lg border border-border px-2 bg-white disabled:bg-surface-muted"
+                        title="Max failed attempts"
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        max={1440}
+                        disabled={user?.role !== 'SUPER_ADMIN'}
+                        value={policyForm.lockout_minutes}
+                        onChange={(e) =>
+                          setPolicyForm({
+                            ...policyForm,
+                            lockout_minutes: Number(e.target.value),
+                          })
+                        }
+                        className="w-1/2 h-8 rounded-lg border border-border px-2 bg-white disabled:bg-surface-muted"
+                        title="Lockout duration in minutes"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-4 flex-wrap pt-1">
+                  {[
+                    { key: 'require_uppercase', label: 'Require Uppercase (A-Z)' },
+                    { key: 'require_lowercase', label: 'Require Lowercase (a-z)' },
+                    { key: 'require_number', label: 'Require Numbers (0-9)' },
+                    { key: 'require_symbol', label: 'Require Symbols (!@#$)' },
+                    { key: 'alert_new_device', label: 'Alert on Unrecognized Device Logins' },
+                  ].map((opt) => (
+                    <label
+                      key={opt.key}
+                      className="inline-flex items-center gap-1.5 font-semibold text-body cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={user?.role !== 'SUPER_ADMIN'}
+                        checked={Boolean(policyForm[opt.key])}
+                        onChange={(e) =>
+                          setPolicyForm({ ...policyForm, [opt.key]: e.target.checked })
+                        }
+                        className="rounded border-border"
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </Card>
+
+          <Card
+            title="Security & AI Audit Trail"
+            subtitle="Append-only record of logins, failed attempts, new devices, role/permission changes, deletes, merges, and AI usage."
+            headerAction={
+              <div className="flex items-center gap-2">
+                <Button variant="outlined" size="sm" onClick={() => refetchAudit()}>
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Refresh
+                </Button>
+                <Button
+                  variant="tonal"
+                  size="sm"
+                  onClick={async () => {
+                    const p = new URLSearchParams();
+                    if (auditCat) p.set('category', auditCat);
+                    if (auditSeverity) p.set('severity', auditSeverity);
+                    if (auditSearch.trim()) p.set('search', auditSearch.trim());
+                    const res = await api.get(`/security/audit-logs/export?${p.toString()}`, {
+                      responseType: 'blob',
+                    });
+                    const url = window.URL.createObjectURL(new Blob([res.data]));
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `earthfoam-security-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    window.URL.revokeObjectURL(url);
+                  }}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export CSV (Auditors)
+                </Button>
+              </div>
+            }
+          >
+            <div className="space-y-3 text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  value={auditCat}
+                  onChange={(e) => {
+                    setAuditCat(e.target.value);
+                    setAuditPage(0);
+                  }}
+                  className="h-8 rounded-lg border border-border px-2.5 bg-white"
+                >
+                  <option value="">All Categories</option>
+                  <option value="AUTH">Auth &amp; Devices</option>
+                  <option value="ACCESS">Access, Roles &amp; Policy</option>
+                  <option value="DATA">Customers, Contacts &amp; Privacy</option>
+                  <option value="AI">AI Usage &amp; Blocked Prompts</option>
+                </select>
+                <select
+                  value={auditSeverity}
+                  onChange={(e) => {
+                    setAuditSeverity(e.target.value);
+                    setAuditPage(0);
+                  }}
+                  className="h-8 rounded-lg border border-border px-2.5 bg-white"
+                >
+                  <option value="">All Severities</option>
+                  <option value="INFO">INFO</option>
+                  <option value="WARNING">WARNING</option>
+                  <option value="CRITICAL">CRITICAL</option>
+                </select>
+                <input
+                  value={auditSearch}
+                  onChange={(e) => {
+                    setAuditSearch(e.target.value);
+                    setAuditPage(0);
+                  }}
+                  placeholder="Search actor email, event, IP, target..."
+                  className="h-8 rounded-lg border border-border px-2.5 w-64 bg-white"
+                />
+              </div>
+
+              <div className="overflow-x-auto border border-border-subtle rounded-xl">
+                <table className="w-full text-left border-collapse">
+                  <thead className="bg-surface-muted text-[11px] font-bold uppercase text-muted">
+                    <tr>
+                      <th className="py-2 px-2.5">Time</th>
+                      <th className="py-2 px-2.5">Severity</th>
+                      <th className="py-2 px-2.5">Event</th>
+                      <th className="py-2 px-2.5">Actor</th>
+                      <th className="py-2 px-2.5">Target</th>
+                      <th className="py-2 px-2.5">IP</th>
+                      <th className="py-2 px-2.5">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border-subtle text-[11px]">
+                    {auditLoading ? (
+                      <tr>
+                        <td colSpan={7} className="py-6 text-center text-muted">
+                          Loading audit logs...
+                        </td>
+                      </tr>
+                    ) : !(auditData?.items || []).length ? (
+                      <tr>
+                        <td colSpan={7} className="py-6 text-center text-muted">
+                          No audit events match this filter yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      (auditData?.items || []).map((log: any) => (
+                        <tr key={log.id} className="hover:bg-surface-subtle/60">
+                          <td className="py-1.5 px-2.5 whitespace-nowrap text-muted">
+                            {formatDateTime(log.created_at)}
+                          </td>
+                          <td className="py-1.5 px-2.5">
+                            <StatusChip
+                              label={log.severity}
+                              tone={
+                                log.severity === 'CRITICAL'
+                                  ? 'danger'
+                                  : log.severity === 'WARNING'
+                                    ? 'warning'
+                                    : 'neutral'
+                              }
+                            />
+                          </td>
+                          <td className="py-1.5 px-2.5 font-bold text-ink whitespace-nowrap">
+                            {log.event_type}
+                          </td>
+                          <td className="py-1.5 px-2.5 text-body">{log.actor_email || '—'}</td>
+                          <td className="py-1.5 px-2.5 text-body max-w-[200px] truncate">
+                            {log.target_label ||
+                              (log.target_type ? `${log.target_type} #${log.target_id}` : '—')}
+                          </td>
+                          <td className="py-1.5 px-2.5 text-muted whitespace-nowrap">
+                            {log.ip_address || '—'}
+                          </td>
+                          <td className="py-1.5 px-2.5 text-muted max-w-[240px] truncate">
+                            {log.details_json || '—'}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] text-muted">
+                <span>Total events: {Number(auditData?.total || 0)}</span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outlined"
+                    disabled={auditPage === 0}
+                    onClick={() => setAuditPage((p) => Math.max(0, p - 1))}
+                  >
+                    Prev
+                  </Button>
+                  <span>Page {auditPage + 1}</span>
+                  <Button
+                    size="sm"
+                    variant="outlined"
+                    disabled={(auditPage + 1) * 30 >= Number(auditData?.total || 0)}
+                    onClick={() => setAuditPage((p) => p + 1)}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </Card>
+        </div>
+      ) : null}
 
       {activeTab === 'erp' && isAdmin ? (
         <Card

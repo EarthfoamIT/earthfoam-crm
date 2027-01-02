@@ -5,6 +5,7 @@ import Holidays from 'date-holidays';
 import { DbService } from '../db/db.service';
 import { CrmAuthUser, buildCompanyVisibilityWhere } from '../common/visibility.util';
 import { reserveDailyTextAiQuota } from '../common/ai-quota.util';
+import { logSecurityEvent, validateAiBusinessIntent } from '../common/security.util';
 
 export type EventCategory =
   | 'GREETING'
@@ -1151,6 +1152,19 @@ export class EventsService {
     const aspectRatio: '1:1' | '16:9' = body?.aspectRatio === '16:9' ? '16:9' : '1:1';
     const isBilingual = body?.languageMode === 'bilingual';
     const customNote = String(body?.customNote || '').trim();
+    const intent = validateAiBusinessIntent(customNote, 'greeting');
+    if (!intent.allowed) {
+      await logSecurityEvent(this.db, {
+        eventType: 'AI_OFF_TOPIC_BLOCKED',
+        severity: 'WARNING',
+        actorUserId: user.id,
+        actorEmail: user.email,
+        targetType: 'AI_GREETING_CONCEPTS',
+        targetLabel: customNote.slice(0, 200),
+        details: { event: eventTitle, reason: intent.reason },
+      });
+      throw new BadRequestException(intent.reason);
+    }
 
     const apiKey = (process.env.GEMINI_API_KEY || '').trim();
     if (!apiKey) {
@@ -1262,6 +1276,29 @@ export class EventsService {
     const languageMode: 'english' | 'bilingual' =
       body?.languageMode === 'bilingual' ? 'bilingual' : 'english';
     const customNote = String(body?.customNote || '').trim();
+    const combinedUserPrompt = [customNote, refinementInstruction].filter(Boolean).join(' · ');
+    const intent = validateAiBusinessIntent(combinedUserPrompt, 'greeting');
+    if (!intent.allowed) {
+      await logSecurityEvent(this.db, {
+        eventType: 'AI_OFF_TOPIC_BLOCKED',
+        severity: 'WARNING',
+        actorUserId: user.id,
+        actorEmail: user.email,
+        targetType: 'AI_GREETING_CARD',
+        targetLabel: combinedUserPrompt.slice(0, 200),
+        details: { event: eventTitle, reason: intent.reason },
+      });
+      throw new BadRequestException(intent.reason);
+    }
+    await logSecurityEvent(this.db, {
+      eventType: 'AI_GREETING_CARD',
+      severity: 'INFO',
+      actorUserId: user.id,
+      actorEmail: user.email,
+      targetType: 'AI_GREETING_CARD',
+      targetLabel: eventTitle || 'Holiday Card',
+      details: combinedUserPrompt ? { note: combinedUserPrompt.slice(0, 200) } : null,
+    });
     const country = String(body?.country || '').trim();
     const year = new Date().getFullYear();
 

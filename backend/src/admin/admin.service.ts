@@ -11,6 +11,15 @@ import {
   parseUserPermissions,
   splitCsv,
 } from '../common/visibility.util';
+import {
+  assertPasswordNotReused,
+  ensureSecurityTables,
+  getSecurityPolicy,
+  logSecurityEvent,
+  recordPasswordHistory,
+  updateSecurityPolicy,
+  validatePasswordAgainstPolicy,
+} from '../common/security.util';
 import { reserveDailyTextAiQuota } from '../common/ai-quota.util';
 
 @Injectable()
@@ -228,9 +237,11 @@ export class AdminService {
       user.role === 'SUPER_ADMIN'
         ? ''
         : `WHERE u.erp_company_id = ${Number(user.erp_company_id ?? 3)}`;
-    const rows = await this.db.query<any[]>(
+    return this.db.query<any[]>(
       `SELECT u.id, u.email, u.full_name, u.role, u.erp_company_id, u.erp_user_id, u.auth_provider,
-              u.managed_regions, u.managed_countries, u.permissions_json, u.is_active, u.last_login_at,
+              u.managed_regions, u.managed_countries, u.permissions_json, u.is_active,
+              u.failed_login_attempts, u.locked_until, u.must_change_password, u.password_changed_at,
+              u.last_login_at,
               GROUP_CONCAT(t.id ORDER BY t.name SEPARATOR ',') AS team_ids,
               GROUP_CONCAT(t.name ORDER BY t.name SEPARATOR ', ') AS team_names
        FROM crm_users u
@@ -239,11 +250,12 @@ export class AdminService {
        ${where}
        GROUP BY u.id
        ORDER BY u.full_name ASC`,
+    ).then((rows) =>
+      rows.map((r) => ({
+        ...r,
+        permissions: parseUserPermissions(r.role, r.permissions_json),
+      })),
     );
-    return rows.map((r) => ({
-      ...r,
-      permissions: parseUserPermissions(r.role, r.permissions_json),
-    }));
   }
 
   async inviteUser(caller: CrmAuthUser, body: any) {
@@ -276,7 +288,13 @@ export class AdminService {
 
     const authProvider =
       body?.auth_provider || (email.endsWith('@earthfoam.com') ? 'GOOGLE' : 'PASSWORD');
-    const passwordHash = body?.password ? await bcrypt.hash(String(body.password), 10) : null;
+    let passwordHash: string | null = null;
+    if (body?.password) {
+      const rawPw = String(body.password);
+      const policy = await getSecurityPolicy(this.db);
+      validatePasswordAgainstPolicy(rawPw, policy);
+      passwordHash = await bcrypt.hash(rawPw, 10);
+    }
     const permissionsJson =
       role !== 'SUPER_ADMIN' && role !== 'DIVISION_ADMIN' && body?.permissions
         ? JSON.stringify(parseUserPermissions(role, JSON.stringify(body.permissions)))
@@ -284,8 +302,8 @@ export class AdminService {
 
     const res = await this.db.execute(
       `INSERT INTO crm_users
-        (email, full_name, role, erp_company_id, erp_user_id, auth_provider, password_hash, managed_regions, managed_countries, permissions_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (email, full_name, role, erp_company_id, erp_user_id, auth_provider, password_hash, password_changed_at, managed_regions, managed_countries, permissions_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         email,
         fullName,
@@ -294,24 +312,38 @@ export class AdminService {
         body?.erp_user_id ? Number(body.erp_user_id) : null,
         authProvider,
         passwordHash,
+        passwordHash ? new Date() : null,
         body?.managed_regions || null,
         body?.managed_countries || null,
         permissionsJson,
       ],
     );
     const userId = Number(res.insertId);
+    if (passwordHash) {
+      await recordPasswordHistory(this.db, userId, passwordHash);
+    }
     for (const tid of teamIds) {
       await this.db.execute(
         `INSERT IGNORE INTO crm_team_members (team_id, user_id, team_role) VALUES (?, ?, ?)`,
         [Number(tid), userId, role === 'MANAGER' ? 'LEAD' : 'MEMBER'],
       );
     }
+    await logSecurityEvent(this.db, {
+      eventType: 'USER_CREATED',
+      severity: role === 'SUPER_ADMIN' || role === 'DIVISION_ADMIN' ? 'CRITICAL' : 'INFO',
+      actorUserId: caller.id,
+      actorEmail: caller.email,
+      targetType: 'USER',
+      targetId: userId,
+      targetLabel: email,
+      details: { role, erp_company_id: erpCompanyId, auth_provider: authProvider },
+    });
     return { id: userId, email, full_name: fullName };
   }
 
   async updateUser(caller: CrmAuthUser, id: number, body: any) {
     const existingRows = await this.db.query<any[]>(
-      `SELECT id, role, erp_company_id FROM crm_users WHERE id = ? LIMIT 1`,
+      `SELECT id, email, role, erp_company_id, password_hash, is_active FROM crm_users WHERE id = ? LIMIT 1`,
       [id],
     );
     const target = existingRows?.[0];
@@ -378,12 +410,34 @@ export class AdminService {
     }
     if (body.new_password !== undefined && String(body.new_password).trim() !== '') {
       const rawPwd = String(body.new_password).trim();
-      if (rawPwd.length < 6) {
-        throw new BadRequestException('New password must be at least 6 characters.');
-      }
+      const policy = await getSecurityPolicy(this.db);
+      validatePasswordAgainstPolicy(rawPwd, policy);
+      await assertPasswordNotReused(
+        this.db,
+        id,
+        rawPwd,
+        target.password_hash,
+        policy.password_history_count,
+      );
       const hash = await bcrypt.hash(rawPwd, 10);
-      fields.push('password_hash = ?');
+      fields.push(
+        'password_hash = ?',
+        'password_changed_at = NOW()',
+        'must_change_password = 0',
+        'failed_login_attempts = 0',
+        'locked_until = NULL',
+      );
       params.push(hash);
+      await recordPasswordHistory(this.db, id, hash);
+      await logSecurityEvent(this.db, {
+        eventType: 'USER_PASSWORD_RESET',
+        severity: 'WARNING',
+        actorUserId: caller.id,
+        actorEmail: caller.email,
+        targetType: 'USER',
+        targetId: id,
+        targetLabel: target.email,
+      });
     }
     for (const col of ['full_name', 'auth_provider', 'managed_regions', 'managed_countries']) {
       if (body[col] !== undefined) {
@@ -394,6 +448,18 @@ export class AdminService {
     if (nextRole !== undefined) {
       fields.push('role = ?');
       params.push(nextRole);
+      if (nextRole !== target.role) {
+        await logSecurityEvent(this.db, {
+          eventType: 'USER_ROLE_CHANGED',
+          severity: 'CRITICAL',
+          actorUserId: caller.id,
+          actorEmail: caller.email,
+          targetType: 'USER',
+          targetId: id,
+          targetLabel: target.email,
+          details: { from: target.role, to: nextRole },
+        });
+      }
     }
     if (body.erp_company_id !== undefined) {
       fields.push('erp_company_id = ?');
@@ -402,6 +468,17 @@ export class AdminService {
     if (body.is_active !== undefined) {
       fields.push('is_active = ?');
       params.push(body.is_active ? 1 : 0);
+      if (Boolean(body.is_active) !== Boolean(target.is_active)) {
+        await logSecurityEvent(this.db, {
+          eventType: body.is_active ? 'USER_REACTIVATED' : 'USER_DEACTIVATED',
+          severity: 'WARNING',
+          actorUserId: caller.id,
+          actorEmail: caller.email,
+          targetType: 'USER',
+          targetId: id,
+          targetLabel: target.email,
+        });
+      }
     }
     const effectiveRole = nextRole || String(target.role || 'REP').toUpperCase();
     if (body.permissions !== undefined) {
@@ -411,6 +488,16 @@ export class AdminService {
           ? null
           : JSON.stringify(parseUserPermissions(effectiveRole, JSON.stringify(body.permissions))),
       );
+      await logSecurityEvent(this.db, {
+        eventType: 'USER_PERMISSIONS_CHANGED',
+        severity: 'WARNING',
+        actorUserId: caller.id,
+        actorEmail: caller.email,
+        targetType: 'USER',
+        targetId: id,
+        targetLabel: target.email,
+        details: { permissions: body.permissions },
+      });
     }
     if (fields.length > 0) {
       params.push(id);
@@ -2277,5 +2364,173 @@ ${JSON.stringify(toolResults)}`;
         : [],
       tools_used: effectiveQueries.map((q) => q.tool),
     };
+  }
+
+  async unlockUser(caller: CrmAuthUser, userId: number) {
+    const rows = await this.db.query<any[]>(
+      `SELECT id, email, erp_company_id FROM crm_users WHERE id = ? LIMIT 1`,
+      [userId],
+    );
+    const target = rows?.[0];
+    if (!target) throw new BadRequestException('User not found.');
+    if (
+      caller.role !== 'SUPER_ADMIN' &&
+      Number(target.erp_company_id) !== Number(caller.erp_company_id ?? 3)
+    ) {
+      throw new ForbiddenException('Cannot unlock users in another division.');
+    }
+    await this.db.execute(
+      `UPDATE crm_users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?`,
+      [userId],
+    );
+    await logSecurityEvent(this.db, {
+      eventType: 'USER_UNLOCKED',
+      severity: 'INFO',
+      actorUserId: caller.id,
+      actorEmail: caller.email,
+      targetType: 'USER',
+      targetId: userId,
+      targetLabel: target.email,
+    });
+    return { ok: true, id: userId };
+  }
+
+  async getSecurityPolicyForAdmin() {
+    return getSecurityPolicy(this.db);
+  }
+
+  async updateSecurityPolicyForAdmin(caller: CrmAuthUser, body: any) {
+    const updated = await updateSecurityPolicy(this.db, body || {}, caller.id);
+    await logSecurityEvent(this.db, {
+      eventType: 'SECURITY_POLICY_UPDATED',
+      severity: 'CRITICAL',
+      actorUserId: caller.id,
+      actorEmail: caller.email,
+      targetType: 'SECURITY_POLICY',
+      targetId: 1,
+      targetLabel: 'Global Security Policy',
+      details: updated,
+    });
+    return updated;
+  }
+
+  private buildSecurityAuditFilter(caller: CrmAuthUser, query: Record<string, string>) {
+    const clauses: string[] = ['1=1'];
+    const params: any[] = [];
+
+    if (caller.role !== 'SUPER_ADMIN') {
+      const callerDiv = Number(caller.erp_company_id ?? 3);
+      clauses.push(
+        `(a.actor_user_id IS NULL OR EXISTS (SELECT 1 FROM crm_users u WHERE u.id = a.actor_user_id AND u.erp_company_id = ?))`,
+      );
+      params.push(callerDiv);
+    }
+
+    const cat = String(query.category || '').toUpperCase();
+    if (cat === 'AUTH') {
+      clauses.push(`a.event_type LIKE 'AUTH_%'`);
+    } else if (cat === 'ACCESS') {
+      clauses.push(`(a.event_type LIKE 'USER_%' OR a.event_type LIKE 'TEAM_%' OR a.event_type = 'SECURITY_POLICY_UPDATED')`);
+    } else if (cat === 'DATA') {
+      clauses.push(`(a.event_type LIKE 'COMPANY_%' OR a.event_type LIKE 'CONTACT_%' OR a.event_type = 'EMAIL_PRIVACY_CHANGED')`);
+    } else if (cat === 'AI') {
+      clauses.push(`a.event_type LIKE 'AI_%'`);
+    }
+
+    if (query.severity && ['INFO', 'WARNING', 'CRITICAL'].includes(query.severity.toUpperCase())) {
+      clauses.push(`a.severity = ?`);
+      params.push(query.severity.toUpperCase());
+    }
+
+    if (query.search && query.search.trim()) {
+      const q = `%${query.search.trim()}%`;
+      clauses.push(
+        `(a.event_type LIKE ? OR a.actor_email LIKE ? OR a.target_label LIKE ? OR a.ip_address LIKE ? OR a.details_json LIKE ?)`,
+      );
+      params.push(q, q, q, q, q);
+    }
+
+    return { whereSql: clauses.join(' AND '), params };
+  }
+
+  async getSecurityAuditLogs(caller: CrmAuthUser, query: Record<string, string>) {
+    await ensureSecurityTables(this.db);
+    const { whereSql, params } = this.buildSecurityAuditFilter(caller, query);
+    const limit = Math.max(10, Math.min(200, Number(query.limit || 50)));
+    const offset = Math.max(0, Number(query.offset || 0));
+
+    const [items, countRows] = await Promise.all([
+      this.db.query<any[]>(
+        `SELECT a.id, a.event_type, a.severity, a.actor_user_id, a.actor_email,
+                a.target_type, a.target_id, a.target_label, a.ip_address, a.user_agent,
+                a.details_json, a.created_at
+         FROM crm_security_audit_logs a
+         WHERE ${whereSql}
+         ORDER BY a.id DESC
+         LIMIT ? OFFSET ?`,
+        [...params, limit, offset],
+      ),
+      this.db.query<any[]>(
+        `SELECT COUNT(*) AS total FROM crm_security_audit_logs a WHERE ${whereSql}`,
+        params,
+      ),
+    ]);
+
+    return {
+      items: items || [],
+      total: Number(countRows?.[0]?.total || 0),
+      limit,
+      offset,
+    };
+  }
+
+  async exportSecurityAuditLogsCsv(caller: CrmAuthUser, query: Record<string, string>): Promise<string> {
+    await ensureSecurityTables(this.db);
+    const { whereSql, params } = this.buildSecurityAuditFilter(caller, query);
+    const rows = await this.db.query<any[]>(
+      `SELECT a.id, a.created_at, a.severity, a.event_type, a.actor_email,
+              a.target_type, a.target_id, a.target_label, a.ip_address, a.user_agent, a.details_json
+       FROM crm_security_audit_logs a
+       WHERE ${whereSql}
+       ORDER BY a.id DESC
+       LIMIT 5000`,
+      params,
+    );
+
+    const esc = (v: any) => {
+      const s = String(v ?? '').replace(/"/g, '""');
+      return `"${s}"`;
+    };
+    const header = [
+      'ID',
+      'Timestamp',
+      'Severity',
+      'Event',
+      'Actor Email',
+      'Target Type',
+      'Target ID',
+      'Target Label',
+      'IP Address',
+      'User Agent',
+      'Details',
+    ].join(',');
+    const lines = (rows || []).map((r) =>
+      [
+        r.id,
+        r.created_at ? new Date(r.created_at).toISOString() : '',
+        r.severity,
+        r.event_type,
+        r.actor_email,
+        r.target_type,
+        r.target_id,
+        r.target_label,
+        r.ip_address,
+        r.user_agent,
+        r.details_json,
+      ]
+        .map(esc)
+        .join(','),
+    );
+    return [header, ...lines].join('\n');
   }
 }

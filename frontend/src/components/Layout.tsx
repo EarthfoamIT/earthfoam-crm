@@ -4,15 +4,18 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Building2,
   CalendarDays,
+  CheckCircle2,
   CheckSquare,
   Inbox,
   Kanban,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Mail,
   Menu,
   Search,
   Settings,
+  ShieldAlert,
   Sparkles,
   Users,
   X,
@@ -20,7 +23,7 @@ import {
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { canAccess, type CrmModuleKey } from '@/lib/permissions';
-import { StatusChip } from '@/components/ui';
+import { Button, Modal, StatusChip } from '@/components/ui';
 import { CommandPalette } from '@/components/CommandPalette';
 import { AskCrmCopilot } from '@/components/AskCrmCopilot';
 
@@ -61,8 +64,56 @@ const NAV_GROUPS: Array<{
 ];
 
 export const Layout: React.FC = () => {
-  const { user, division, setDivision, logout } = useAuth();
+  const { user, division, setDivision, newDeviceAlert, dismissNewDeviceAlert, refreshProfile, logout } =
+    useAuth();
   const navigate = useNavigate();
+  const [pwOpen, setPwOpen] = useState(false);
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [pwError, setPwError] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwSuccess, setPwSuccess] = useState(false);
+
+  const forcePasswordChange = Boolean(user?.password_expired || user?.must_change_password);
+  const isPwModalOpen = pwOpen || forcePasswordChange;
+
+  const { data: pwPolicy } = useQuery({
+    queryKey: ['auth-password-policy'],
+    enabled: isPwModalOpen,
+    staleTime: 60_000,
+    queryFn: async () => (await api.get('/auth/password-policy')).data,
+  });
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwError('');
+    setPwSuccess(false);
+    if (newPw !== confirmPw) {
+      setPwError('New password and confirmation do not match.');
+      return;
+    }
+    setPwSaving(true);
+    try {
+      await api.post('/auth/change-password', {
+        current_password: currentPw,
+        new_password: newPw,
+      });
+      setPwSuccess(true);
+      setCurrentPw('');
+      setNewPw('');
+      setConfirmPw('');
+      await refreshProfile();
+      setTimeout(() => {
+        setPwOpen(false);
+        setPwSuccess(false);
+      }, 900);
+    } catch (err: any) {
+      setPwError(err?.response?.data?.message || 'Failed to update password.');
+    } finally {
+      setPwSaving(false);
+    }
+  };
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
@@ -165,6 +216,18 @@ export const Layout: React.FC = () => {
           <StatusChip label={user?.role || 'REP'} tone="brand" className="mt-1" />
         </div>
         <button
+          type="button"
+          onClick={() => {
+            setPwError('');
+            setPwSuccess(false);
+            setPwOpen(true);
+          }}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-muted hover:bg-surface-muted hover:text-ink"
+        >
+          <KeyRound className="w-3.5 h-3.5" />
+          Change Password
+        </button>
+        <button
           onClick={logout}
           className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-muted hover:bg-surface-muted hover:text-ink"
         >
@@ -254,10 +317,147 @@ export const Layout: React.FC = () => {
           ) : null}
         </header>
 
-        <main className="flex-1 p-3 max-w-[1650px] w-full mx-auto">
+        <main className="flex-1 p-3 max-w-[1650px] w-full mx-auto space-y-3">
+          {newDeviceAlert ? (
+            <div className="rounded-xl border border-[#F59E0B] bg-[#FFFBEB] px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldAlert className="w-4 h-4 text-[#B45309] shrink-0" />
+                <div className="text-[#92400E]">
+                  <span className="font-bold">New device sign-in detected</span>
+                  {newDeviceAlert.ip ? ` from ${newDeviceAlert.ip}` : ''}. If this wasn&apos;t you,
+                  change your password immediately.
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outlined"
+                  onClick={() => {
+                    setPwError('');
+                    setPwOpen(true);
+                  }}
+                >
+                  Change Password
+                </Button>
+                <button
+                  type="button"
+                  onClick={dismissNewDeviceAlert}
+                  className="text-[11px] font-semibold text-[#92400E] hover:underline"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          ) : null}
           <Outlet />
         </main>
       </div>
+
+      <Modal
+        open={isPwModalOpen}
+        onClose={() => {
+          if (!forcePasswordChange) setPwOpen(false);
+        }}
+        title={forcePasswordChange ? 'Password Update Required' : 'Change Password'}
+        subtitle={
+          forcePasswordChange
+            ? 'Your password has expired or requires rotation under company security policy.'
+            : 'Update your Earthfoam CRM password.'
+        }
+      >
+        <form onSubmit={handleChangePassword} className="space-y-3 text-xs">
+          {pwError ? (
+            <div className="p-2 rounded-lg bg-[#FDE8E7] text-[#B42318] font-semibold">
+              {pwError}
+            </div>
+          ) : null}
+          {pwSuccess ? (
+            <div className="p-2 rounded-lg bg-[#DCFCE7] text-[#166534] font-semibold flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" />
+              Password updated successfully.
+            </div>
+          ) : null}
+          <div>
+            <label className="font-bold text-ink block mb-1">Current Password *</label>
+            <input
+              type="password"
+              required
+              value={currentPw}
+              onChange={(e) => setCurrentPw(e.target.value)}
+              className="w-full h-8 rounded-lg border border-border px-2.5"
+            />
+          </div>
+          <div>
+            <label className="font-bold text-ink block mb-1">New Password *</label>
+            <input
+              type="password"
+              required
+              value={newPw}
+              onChange={(e) => setNewPw(e.target.value)}
+              className="w-full h-8 rounded-lg border border-border px-2.5"
+            />
+          </div>
+          <div>
+            <label className="font-bold text-ink block mb-1">Confirm New Password *</label>
+            <input
+              type="password"
+              required
+              value={confirmPw}
+              onChange={(e) => setConfirmPw(e.target.value)}
+              className="w-full h-8 rounded-lg border border-border px-2.5"
+            />
+          </div>
+          {pwPolicy ? (
+            <div className="p-2.5 rounded-lg bg-surface-subtle border border-border-subtle space-y-1 text-[11px]">
+              <div className="font-bold text-ink mb-1">Password Requirements</div>
+              {[
+                {
+                  ok: newPw.length >= (pwPolicy.min_length || 10),
+                  label: `At least ${pwPolicy.min_length || 10} characters`,
+                },
+                pwPolicy.require_uppercase
+                  ? { ok: /[A-Z]/.test(newPw), label: 'Uppercase letter (A-Z)' }
+                  : null,
+                pwPolicy.require_lowercase
+                  ? { ok: /[a-z]/.test(newPw), label: 'Lowercase letter (a-z)' }
+                  : null,
+                pwPolicy.require_number
+                  ? { ok: /[0-9]/.test(newPw), label: 'Number (0-9)' }
+                  : null,
+                pwPolicy.require_symbol
+                  ? { ok: /[^A-Za-z0-9\s]/.test(newPw), label: 'Special symbol (!@#$%)' }
+                  : null,
+                pwPolicy.password_history_count > 0
+                  ? {
+                      ok: true,
+                      label: `Cannot reuse your last ${pwPolicy.password_history_count} passwords`,
+                    }
+                  : null,
+              ]
+                .filter(Boolean)
+                .map((r: any, idx) => (
+                  <div
+                    key={idx}
+                    className={r.ok && newPw ? 'text-[#067647] font-semibold' : 'text-muted'}
+                  >
+                    {r.ok && newPw ? '✓ ' : '• '}
+                    {r.label}
+                  </div>
+                ))}
+            </div>
+          ) : null}
+          <div className="flex justify-end gap-2 pt-1">
+            {!forcePasswordChange ? (
+              <Button type="button" variant="outlined" onClick={() => setPwOpen(false)}>
+                Cancel
+              </Button>
+            ) : null}
+            <Button type="submit" variant="primary" loading={pwSaving}>
+              Update Password
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       <CommandPalette
         open={searchOpen}

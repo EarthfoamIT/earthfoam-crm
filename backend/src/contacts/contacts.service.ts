@@ -7,6 +7,7 @@ import {
   sanitizeHttpUrl,
   splitCsv,
 } from '../common/visibility.util';
+import { logSecurityEvent } from '../common/security.util';
 
 function parseStrictHttpUrl(raw: unknown, label: string): string | null {
   const s = String(raw ?? '').trim();
@@ -499,14 +500,32 @@ export class ContactsService {
     if (fields.length > 0) {
       params.push(id);
       await this.db.execute(`UPDATE crm_contacts SET ${fields.join(', ')} WHERE id = ?`, params);
+      await logSecurityEvent(this.db, {
+        eventType: 'CONTACT_UPDATED',
+        severity: 'INFO',
+        actorUserId: user.id,
+        actorEmail: user.email,
+        targetType: 'CONTACT',
+        targetId: id,
+        targetLabel: current.email || `#${id}`,
+      });
     }
     const [updated] = await this.db.query<any[]>(`SELECT * FROM crm_contacts WHERE id = ?`, [id]);
     return updated;
   }
 
   async softDelete(user: CrmAuthUser, id: number) {
-    await this.assertContactAccess(user, id);
+    const contact = await this.assertContactAccess(user, id);
     await this.db.execute(`UPDATE crm_contacts SET deleted_at = NOW() WHERE id = ?`, [id]);
+    await logSecurityEvent(this.db, {
+      eventType: 'CONTACT_DELETED',
+      severity: 'WARNING',
+      actorUserId: user.id,
+      actorEmail: user.email,
+      targetType: 'CONTACT',
+      targetId: id,
+      targetLabel: contact?.email || `#${id}`,
+    });
     return { ok: true, id };
   }
 }
