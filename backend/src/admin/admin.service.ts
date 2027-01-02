@@ -2498,8 +2498,11 @@ ${JSON.stringify(toolResults)}`;
     );
 
     const esc = (v: any) => {
-      const s = String(v ?? '').replace(/"/g, '""');
-      return `"${s}"`;
+      let str = String(v ?? '');
+      if (/^\s*[=+\-@\t\r]/.test(str)) {
+        str = `'${str}`;
+      }
+      return `"${str.replace(/"/g, '""')}"`;
     };
     const header = [
       'ID',

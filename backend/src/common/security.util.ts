@@ -289,12 +289,20 @@ export interface RequestMeta {
 
 export function extractRequestMeta(req?: Request | null): RequestMeta {
   if (!req) return { ip: null, userAgent: null, deviceHash: null };
+  // Prefer Nginx's non-spoofable X-Real-IP ($remote_addr), then the right-most X-Forwarded-For hop
+  const realIp = req.headers?.['x-real-ip'];
   const xff = req.headers?.['x-forwarded-for'];
-  const rawIp = Array.isArray(xff)
-    ? xff[0]
+  const xffLast = Array.isArray(xff)
+    ? xff[xff.length - 1]
     : typeof xff === 'string'
-      ? xff.split(',')[0]
-      : req.ip || req.socket?.remoteAddress || '';
+      ? xff.split(',').pop()
+      : '';
+  const rawIp =
+    (Array.isArray(realIp) ? realIp[0] : realIp) ||
+    xffLast ||
+    req.ip ||
+    req.socket?.remoteAddress ||
+    '';
   const ip = String(rawIp || '').trim().slice(0, 64) || null;
   const ua = String(req.headers?.['user-agent'] || '').trim().slice(0, 255) || null;
   const deviceHash = ua
