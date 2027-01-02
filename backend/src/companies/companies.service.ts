@@ -84,27 +84,105 @@ function hmacSha256(key: Buffer | string, data: string): Buffer {
   return crypto.createHmac('sha256', key).update(data).digest();
 }
 
+function repairJsonString(src: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (escaped) {
+      out += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      out += ch;
+      if (inString) escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      out += ch;
+      continue;
+    }
+    if (inString) {
+      const code = ch.charCodeAt(0);
+      if (ch === '\n') {
+        out += '\\n';
+        continue;
+      }
+      if (ch === '\r') {
+        out += '\\r';
+        continue;
+      }
+      if (ch === '\t') {
+        out += '\\t';
+        continue;
+      }
+      if (code < 0x20) {
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out.replace(/,(\s*[}\]])/g, '$1');
+}
+
+function tryParseJson(candidate: string): any | null {
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    try {
+      return JSON.parse(repairJsonString(candidate));
+    } catch {
+      return null;
+    }
+  }
+}
+
 function extractJsonFromAiText(raw: string): any {
   const stripped = String(raw || '')
     .replace(/^```json\s*/i, '')
     .replace(/^```\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
-  try {
-    return JSON.parse(stripped);
-  } catch {
-    const objStart = stripped.indexOf('{');
-    const objEnd = stripped.lastIndexOf('}');
-    if (objStart >= 0 && objEnd > objStart) {
-      return JSON.parse(stripped.slice(objStart, objEnd + 1));
-    }
-    const arrStart = stripped.indexOf('[');
-    const arrEnd = stripped.lastIndexOf(']');
-    if (arrStart >= 0 && arrEnd > arrStart) {
-      return JSON.parse(stripped.slice(arrStart, arrEnd + 1));
-    }
-    throw new Error('No JSON found in Gemini response');
+
+  const direct = tryParseJson(stripped);
+  if (direct !== null) return direct;
+
+  const objStart = stripped.indexOf('{');
+  const objEnd = stripped.lastIndexOf('}');
+  if (objStart >= 0 && objEnd > objStart) {
+    const sliced = tryParseJson(stripped.slice(objStart, objEnd + 1));
+    if (sliced !== null) return sliced;
   }
+
+  const arrStart = stripped.indexOf('[');
+  const arrEnd = stripped.lastIndexOf(']');
+  if (arrStart >= 0 && arrEnd > arrStart) {
+    const slicedArr = tryParseJson(stripped.slice(arrStart, arrEnd + 1));
+    if (slicedArr !== null) return slicedArr;
+  }
+
+  // Salvage truncated "prospects" array if Gemini hit an output limit mid-item
+  const prospectsKeyIdx = stripped.indexOf('"prospects"');
+  if (objStart >= 0 && prospectsKeyIdx > objStart) {
+    const arrOpenIdx = stripped.indexOf('[', prospectsKeyIdx);
+    if (arrOpenIdx > prospectsKeyIdx) {
+      let searchEnd = stripped.length;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const lastBrace = stripped.lastIndexOf('}', searchEnd - 1);
+        if (lastBrace <= arrOpenIdx) break;
+        const salvaged = tryParseJson(`${stripped.slice(objStart, lastBrace + 1)}]}`);
+        if (salvaged && Array.isArray(salvaged.prospects) && salvaged.prospects.length > 0) {
+          return salvaged;
+        }
+        searchEnd = lastBrace;
+      }
+    }
+  }
+
+  throw new Error('No JSON found in Gemini response');
 }
 
 function cleanEmailBodyForAi(raw: string, maxChars = 2200): string {
@@ -194,7 +272,7 @@ export class CompaniesService {
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
           tools: [{ google_search: {} }],
-          generationConfig: { temperature: 0.2 },
+          generationConfig: { temperature: 0.2, maxOutputTokens: 8192 },
         }),
       });
 
@@ -209,6 +287,7 @@ export class CompaniesService {
       payload = await resp.json();
       rawText =
         payload?.candidates?.[0]?.content?.parts
+          ?.filter((p: any) => !p?.thought)
           ?.map((p: any) => p?.text || '')
           .join('')
           .trim() || '';
@@ -222,7 +301,14 @@ export class CompaniesService {
     try {
       parsed = extractJsonFromAiText(rawText);
     } catch {
-      console.error('[Gemini Grounded] Invalid JSON:', rawText.slice(0, 300));
+      const finishReason = payload?.candidates?.[0]?.finishReason || 'UNKNOWN';
+      console.error(
+        '[Gemini Grounded] Invalid JSON (finishReason=%s, len=%d): head=%s | tail=%s',
+        finishReason,
+        rawText.length,
+        rawText.slice(0, 250),
+        rawText.slice(-250),
+      );
       throw new BadRequestException(
         'Gemini AI returned an unexpected response format. Please try again.',
       );
