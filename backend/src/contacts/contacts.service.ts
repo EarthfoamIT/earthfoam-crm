@@ -58,9 +58,9 @@ export class ContactsService {
     if (query.search) {
       const q = `%${query.search.trim()}%`;
       clauses.push(
-        `(ct.full_name LIKE ? OR ct.email LIKE ? OR ct.title LIKE ? OR c.name LIKE ? OR sp.full_name LIKE ? OR ah.full_name LIKE ?)`,
+        `(ct.full_name LIKE ? OR ct.email LIKE ? OR ct.phone LIKE ? OR ct.whatsapp_number LIKE ? OR ct.title LIKE ? OR c.name LIKE ? OR sp.full_name LIKE ? OR ah.full_name LIKE ?)`,
       );
-      params.push(q, q, q, q, q, q);
+      params.push(q, q, q, q, q, q, q, q);
     }
 
     if (query.salesPersonId) {

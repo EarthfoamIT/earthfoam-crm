@@ -104,6 +104,7 @@ export const CompaniesPage: React.FC = () => {
   const countryFilter = getPickValue('country');
   const typeFilter = getPickValue('customer_type');
 
+  const [accountKindFilter, setAccountKindFilter] = useState<'ALL' | 'BUSINESS' | 'INDIVIDUAL'>('ALL');
   const [selectedId, setSelectedId] = useState<number | null>(
     searchParams.get('open') ? Number(searchParams.get('open')) : null,
   );
@@ -156,7 +157,17 @@ export const CompaniesPage: React.FC = () => {
     shared_user_ids: [] as string[],
     erp_company_id: division || 3,
     initial_amount: '15000',
-    contacts: [{ full_name: '', title: '', role_tag: 'PRIMARY', email: '', phone: '' }],
+    contacts: [
+      {
+        full_name: '',
+        title: '',
+        role_tag: 'PRIMARY',
+        email: '',
+        phone: '',
+        whatsapp_number: '',
+        linkedin: '',
+      },
+    ],
   });
 
   useEffect(() => {
@@ -306,12 +317,18 @@ export const CompaniesPage: React.FC = () => {
   );
 
   const displayedCompanies = useMemo(() => {
-    if (!onlyMine || !user?.id) return companies;
-    const uid = Number(user.id);
-    return companies.filter(
-      (c: any) => Number(c.sales_person_id) === uid || Number(c.account_holder_id) === uid,
-    );
-  }, [companies, onlyMine, user?.id]);
+    let list = companies;
+    if (accountKindFilter !== 'ALL') {
+      list = list.filter((c: any) => (c.account_kind || 'BUSINESS') === accountKindFilter);
+    }
+    if (onlyMine && user?.id) {
+      const uid = Number(user.id);
+      list = list.filter(
+        (c: any) => Number(c.sales_person_id) === uid || Number(c.account_holder_id) === uid,
+      );
+    }
+    return list;
+  }, [companies, accountKindFilter, onlyMine, user?.id]);
 
   const regionOptions = useMemo(
     () => uniqueRegions.map((r) => ({ value: r, label: r })),
@@ -424,7 +441,14 @@ export const CompaniesPage: React.FC = () => {
         header: 'Company Name',
         cell: ({ row }) => (
           <div>
-            <div className="font-bold text-ink">{row.original.name}</div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-bold text-ink">{row.original.name}</span>
+              {row.original.account_kind === 'INDIVIDUAL' ? (
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-surface-subtle text-muted font-semibold border border-border-subtle">
+                  Individual
+                </span>
+              ) : null}
+            </div>
             {row.original.erp_customer_id ? (
               <div className="text-[10px] text-muted">ERP ID: {row.original.erp_customer_id}</div>
             ) : null}
@@ -533,8 +557,10 @@ export const CompaniesPage: React.FC = () => {
     setFormError('');
     const filledContacts = form.contacts.filter((c) => c.full_name.trim());
     for (const c of filledContacts) {
-      if (!c.email.trim() && !c.phone.trim()) {
-        setFormError(`Contact "${c.full_name}" requires either an email or a phone number.`);
+      if (!c.email.trim() && !c.phone.trim() && !c.whatsapp_number?.trim()) {
+        setFormError(
+          `Contact "${c.full_name}" requires an email, phone, or WhatsApp number.`,
+        );
         return;
       }
     }
@@ -560,7 +586,9 @@ export const CompaniesPage: React.FC = () => {
         contacts:
           form.account_kind === 'INDIVIDUAL' &&
           filledContacts.length === 0 &&
-          (form.contacts[0]?.email.trim() || form.contacts[0]?.phone.trim())
+          (form.contacts[0]?.email.trim() ||
+            form.contacts[0]?.phone.trim() ||
+            form.contacts[0]?.whatsapp_number?.trim())
             ? [
                 {
                   full_name: form.name.trim(),
@@ -568,6 +596,8 @@ export const CompaniesPage: React.FC = () => {
                   role_tag: 'PRIMARY',
                   email: form.contacts[0].email.trim(),
                   phone: form.contacts[0].phone.trim(),
+                  whatsapp_number: form.contacts[0].whatsapp_number?.trim() || '',
+                  linkedin: form.contacts[0].linkedin?.trim() || '',
                 },
               ]
             : filledContacts,
@@ -584,7 +614,17 @@ export const CompaniesPage: React.FC = () => {
         website: '',
         linkedin: '',
         email_domains: '',
-        contacts: [{ full_name: '', title: '', role_tag: 'PRIMARY', email: '', phone: '' }],
+        contacts: [
+          {
+            full_name: '',
+            title: '',
+            role_tag: 'PRIMARY',
+            email: '',
+            phone: '',
+            whatsapp_number: '',
+            linkedin: '',
+          },
+        ],
       }));
       qc.invalidateQueries({ queryKey: ['companies'] });
       qc.invalidateQueries({ queryKey: ['contacts'] });
@@ -604,6 +644,7 @@ export const CompaniesPage: React.FC = () => {
     try {
       await api.patch(`/companies/${selectedId}`, {
         name: editForm.name,
+        account_kind: editForm.account_kind || 'BUSINESS',
         customer_type: editForm.customer_type,
         customer_category: editForm.customer_category,
         brand_name: editForm.brand_name,
@@ -769,9 +810,33 @@ export const CompaniesPage: React.FC = () => {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search company, person, city..."
-              className="h-7 rounded-full border border-border px-3 text-xs bg-surface-subtle focus:outline-none focus:border-brand w-52"
+              placeholder="Search company, person, phone, city, category..."
+              className="h-7 rounded-full border border-border px-3 text-xs bg-surface-subtle focus:outline-none focus:border-brand w-56"
             />
+            {division === 7 || companies.some((c: any) => c.account_kind === 'INDIVIDUAL') ? (
+              <div className="inline-flex items-center rounded-full border border-border bg-surface-subtle p-0.5 text-xs">
+                {(
+                  [
+                    { id: 'ALL', label: 'All' },
+                    { id: 'BUSINESS', label: 'Business' },
+                    { id: 'INDIVIDUAL', label: 'Individual' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setAccountKindFilter(opt.id)}
+                    className={`h-6 px-2.5 rounded-full transition-colors ${
+                      accountKindFilter === opt.id
+                        ? 'bg-white text-ink font-semibold shadow-sm'
+                        : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             {provinceFilter || districtFilter || cityFilter ? (
               <button
                 type="button"
@@ -922,6 +987,20 @@ export const CompaniesPage: React.FC = () => {
                   Merge
                 </Button>
               ) : null}
+              {canEditCompanies && detail.company.account_kind === 'INDIVIDUAL' && !editMode ? (
+                <Button
+                  variant="tonal"
+                  size="sm"
+                  onClick={() => {
+                    setEditForm((prev: any) => ({ ...prev, account_kind: 'BUSINESS' }));
+                    setDrawerTab('overview');
+                    setEditMode(true);
+                  }}
+                  title="Upgrade this Individual account into a Business company"
+                >
+                  Convert to Business
+                </Button>
+              ) : null}
               {canEditCompanies ? (
                 <Button variant="outlined" size="sm" onClick={() => setEditMode((v) => !v)}>
                   <Edit3 className="w-3.5 h-3.5" />
@@ -1004,7 +1083,28 @@ export const CompaniesPage: React.FC = () => {
                   ) : null}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div className="sm:col-span-2">
-                      <label className="font-bold text-ink block mb-1">Company Name</label>
+                      <label className="font-bold text-ink block mb-1">Account Type</label>
+                      <div className="inline-flex rounded-lg border border-border bg-surface-subtle p-0.5">
+                        {(['BUSINESS', 'INDIVIDUAL'] as const).map((k) => (
+                          <button
+                            key={k}
+                            type="button"
+                            onClick={() => setEditForm({ ...editForm, account_kind: k })}
+                            className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                              (editForm.account_kind || 'BUSINESS') === k
+                                ? 'bg-white text-ink shadow-sm'
+                                : 'text-muted hover:text-ink'
+                            }`}
+                          >
+                            {k === 'BUSINESS' ? 'Business' : 'Individual'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="font-bold text-ink block mb-1">
+                        {editForm.account_kind === 'INDIVIDUAL' ? 'Full Name' : 'Company Name'}
+                      </label>
                       <input
                         required
                         value={editForm.name || ''}
@@ -2323,7 +2423,15 @@ export const CompaniesPage: React.FC = () => {
                       ...form,
                       contacts: [
                         ...form.contacts,
-                        { full_name: '', title: '', role_tag: 'OTHER', email: '', phone: '' },
+                        {
+                          full_name: '',
+                          title: '',
+                          role_tag: 'OTHER',
+                          email: '',
+                          phone: '',
+                          whatsapp_number: '',
+                          linkedin: '',
+                        },
                       ],
                     })
                   }
@@ -2413,6 +2521,28 @@ export const CompaniesPage: React.FC = () => {
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     ) : null}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <input
+                      value={c.whatsapp_number}
+                      onChange={(e) => {
+                        const next = [...form.contacts];
+                        next[idx] = { ...c, whatsapp_number: e.target.value };
+                        setForm({ ...form, contacts: next });
+                      }}
+                      placeholder="WhatsApp (optional)"
+                      className="h-7 rounded-lg border border-border bg-white px-2"
+                    />
+                    <input
+                      value={c.linkedin}
+                      onChange={(e) => {
+                        const next = [...form.contacts];
+                        next[idx] = { ...c, linkedin: e.target.value };
+                        setForm({ ...form, contacts: next });
+                      }}
+                      placeholder="LinkedIn URL (optional)"
+                      className="h-7 rounded-lg border border-border bg-white px-2"
+                    />
                   </div>
                 </div>
               ))}

@@ -259,11 +259,11 @@ export class CompaniesService {
     if (searchTerm) {
       const q = `%${searchTerm}%`;
       clauses.push(
-        `(c.name LIKE ? OR c.city LIKE ? OR c.country LIKE ? OR c.erp_customer_code LIKE ? OR EXISTS (SELECT 1 FROM crm_contacts ct WHERE ct.company_id = c.id AND ct.deleted_at IS NULL AND (ct.full_name LIKE ? OR ct.email LIKE ?)))`,
+        `(c.name LIKE ? OR c.city LIKE ? OR c.district LIKE ? OR c.province LIKE ? OR c.address LIKE ? OR c.customer_category LIKE ? OR c.brand_name LIKE ? OR c.country LIKE ? OR c.erp_customer_code LIKE ? OR EXISTS (SELECT 1 FROM crm_contacts ct WHERE ct.company_id = c.id AND ct.deleted_at IS NULL AND (ct.full_name LIKE ? OR ct.email LIKE ? OR ct.phone LIKE ? OR ct.whatsapp_number LIKE ?)))`,
       );
-      params.push(q, q, q, q, q, q);
-      matchedContactsSelect = `(SELECT GROUP_CONCAT(ct.full_name ORDER BY ct.id SEPARATOR ', ') FROM crm_contacts ct WHERE ct.company_id = c.id AND ct.deleted_at IS NULL AND (ct.full_name LIKE ? OR ct.email LIKE ?)) AS matched_contacts`;
-      selectParams.push(q, q);
+      params.push(q, q, q, q, q, q, q, q, q, q, q, q, q);
+      matchedContactsSelect = `(SELECT GROUP_CONCAT(ct.full_name ORDER BY ct.id SEPARATOR ', ') FROM crm_contacts ct WHERE ct.company_id = c.id AND ct.deleted_at IS NULL AND (ct.full_name LIKE ? OR ct.email LIKE ? OR ct.phone LIKE ? OR ct.whatsapp_number LIKE ?)) AS matched_contacts`;
+      selectParams.push(q, q, q, q);
     }
 
     const regions = splitCsv(query.region);

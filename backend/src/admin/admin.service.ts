@@ -576,21 +576,21 @@ export class AdminService {
 
     const [companies, contacts, opportunities, emails, countries, regions] = await Promise.all([
       this.db.query(
-        `SELECT c.id, c.name, c.city, c.country, c.region, c.customer_type, c.erp_customer_code
+        `SELECT c.id, c.name, c.account_kind, c.city, c.country, c.region, c.customer_type, c.erp_customer_code
          FROM crm_companies c
          WHERE ${compVis.sql}
-           AND (c.name LIKE ? OR c.city LIKE ? OR c.country LIKE ? OR c.region LIKE ? OR c.erp_customer_code LIKE ? OR c.email_domains LIKE ?)
+           AND (c.name LIKE ? OR c.city LIKE ? OR c.district LIKE ? OR c.province LIKE ? OR c.customer_category LIKE ? OR c.brand_name LIKE ? OR c.country LIKE ? OR c.region LIKE ? OR c.erp_customer_code LIKE ? OR c.email_domains LIKE ?)
          ORDER BY c.name ASC LIMIT 6`,
-        [...compVis.params, like, like, like, like, like, like],
+        [...compVis.params, like, like, like, like, like, like, like, like, like, like],
       ),
       this.db.query(
-        `SELECT ct.id, ct.full_name, ct.email, ct.phone, ct.company_id, c.name AS company_name
+        `SELECT ct.id, ct.full_name, ct.email, ct.phone, ct.whatsapp_number, ct.company_id, c.name AS company_name
          FROM crm_contacts ct
          LEFT JOIN crm_companies c ON c.id = ct.company_id AND c.deleted_at IS NULL
          WHERE ct.deleted_at IS NULL AND (ct.company_id IS NULL OR (${compVis.sql}))
-           AND (ct.full_name LIKE ? OR ct.email LIKE ? OR ct.phone LIKE ?)
+           AND (ct.full_name LIKE ? OR ct.email LIKE ? OR ct.phone LIKE ? OR ct.whatsapp_number LIKE ?)
          ORDER BY ct.full_name ASC LIMIT 6`,
-        [...compVis.params, like, like, like],
+        [...compVis.params, like, like, like, like],
       ),
       this.db.query(
         `SELECT o.id, o.title, o.amount, o.currency, o.amount_usd, o.win_probability, c.name AS company_name, s.stage_name
