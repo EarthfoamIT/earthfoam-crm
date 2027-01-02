@@ -116,16 +116,29 @@ function normalizeSubject(subject) {
     .trim();
 }
 
-function computeThreadKey(companyId, subject, gmailThreadId, rfcKey) {
+function parseSinceArg() {
+  const eq = process.argv.find((a) => a.startsWith('--since='));
+  if (eq) return eq.slice('--since='.length).trim();
+  const idx = process.argv.indexOf('--since');
+  if (idx >= 0 && process.argv[idx + 1]) return process.argv[idx + 1].trim();
+  return null;
+}
+
+function resolveThreadKey(existingMap, companyId, subject, rfcKey) {
   const norm = normalizeSubject(subject).toLowerCase();
   if (norm && norm !== '(no subject)') {
-    const hash = crypto.createHash('sha1').update(norm).digest('hex').slice(0, 16);
-    return `t:${companyId}:${hash}`;
+    const mapKey = `${companyId}:${norm}`;
+    const existing = existingMap.get(mapKey);
+    if (existing) return existing;
+    const fresh = String(rfcKey).slice(0, 190);
+    existingMap.set(mapKey, fresh);
+    return fresh;
   }
-  return String(gmailThreadId || rfcKey).slice(0, 250);
+  return String(rfcKey).slice(0, 190);
 }
 
 async function main() {
+  const sinceDate = parseSinceArg();
   loadEnvFile(path.resolve(process.cwd(), '.env'));
 
   const erpConn = await mysql.createConnection({
@@ -198,42 +211,61 @@ async function main() {
   const byEmail = new Map();
   for (const ct of contacts) {
     if (!ct.email) continue;
+    const dom = ct.email.split('@')[1] || '';
+    if (INTERNAL_DOMAINS.has(dom)) continue;
     const cid = ct.company_id ? Number(ct.company_id) : null;
     byEmail.set(ct.email, { companyId: cid, contactId: Number(ct.id) });
     if (cid) {
-      const dom = ct.email.split('@')[1] || '';
-      if (dom && !INTERNAL_DOMAINS.has(dom) && !PUBLIC_EMAIL_DOMAINS.has(dom) && !byDomain.has(dom)) {
+      if (dom && !PUBLIC_EMAIL_DOMAINS.has(dom) && !byDomain.has(dom)) {
         byDomain.set(dom, cid);
       }
     }
   }
   console.log(
-    `Matching index: ${byErpCustId.size} ERP customer IDs, ${byEmail.size} contacts, ${byDomain.size} corporate domains.`,
+    `Matching index: ${byEmail.size} contacts, ${byDomain.size} corporate domains.`,
   );
 
-  // 3. Load already-present rfc_message_ids for idempotency
-  const [existingRows] = await crmConn.query(`SELECT rfc_message_id FROM crm_emails`);
-  const seenRfc = new Set(existingRows.map((r) => String(r.rfc_message_id)));
+  // 3. Load already-present rfc_message_ids & existing thread keys for continuity
+  const [existingRows] = await crmConn.query(
+    `SELECT rfc_message_id, company_id, subject, thread_key FROM crm_emails ORDER BY sent_at DESC`,
+  );
+  const seenRfc = new Set();
+  const existingThreadByCompSubj = new Map();
+  for (const r of existingRows) {
+    seenRfc.add(String(r.rfc_message_id));
+    if (r.company_id && r.thread_key) {
+      const norm = normalizeSubject(r.subject).toLowerCase();
+      if (norm && norm !== '(no subject)') {
+        const mk = `${r.company_id}:${norm}`;
+        if (!existingThreadByCompSubj.has(mk)) {
+          existingThreadByCompSubj.set(mk, String(r.thread_key));
+        }
+      }
+    }
+  }
   const seenGmailId = new Set();
 
   let lastId = 0;
   let scanned = 0;
   let skippedDup = 0;
+  let skippedInternal = 0;
   let skippedUnmatched = 0;
   let insertedEmails = 0;
   let insertedAttachments = 0;
   const batchSize = 2000;
 
   while (true) {
+    const whereSql = sinceDate ? `WHERE id > ? AND email_date >= ?` : `WHERE id > ?`;
+    const queryParams = sinceDate ? [lastId, sinceDate, batchSize] : [lastId, batchSize];
     const [rows] = await erpConn.query(
       `SELECT id, erp_user_id, customer_id, customer_email, gmail_message_id, gmail_thread_id,
               rfc_message_id, direction, from_email, to_emails, cc_emails, subject, snippet,
               body_text, body_html, email_date, has_attachments
        FROM crm_email_messages
-       WHERE id > ?
+       ${whereSql}
        ORDER BY id ASC
        LIMIT ?`,
-      [lastId, batchSize],
+      queryParams,
     );
 
     if (!rows.length) break;
@@ -262,6 +294,11 @@ async function main() {
         return dom && !INTERNAL_DOMAINS.has(dom);
       });
 
+      if (allExternal.length === 0) {
+        skippedInternal++;
+        continue;
+      }
+
       let companyId = null;
       let contactId = null;
 
@@ -286,10 +323,6 @@ async function main() {
         }
       }
 
-      if (!companyId && m.customer_id && byErpCustId.has(Number(m.customer_id))) {
-        companyId = byErpCustId.get(Number(m.customer_id));
-      }
-
       if (!companyId) {
         skippedUnmatched++;
         continue;
@@ -301,7 +334,7 @@ async function main() {
       const subject = String(m.subject || '(no subject)').slice(0, 480);
       const bodyText = cleanEmailBody(m.body_text, m.body_html, subject);
       const snippet = extractCleanSnippet(bodyText, m.snippet || subject);
-      const threadKey = computeThreadKey(companyId, subject, m.gmail_thread_id, rfcKey);
+      const threadKey = resolveThreadKey(existingThreadByCompSubj, companyId, subject, rfcKey);
       const mailAccountId = erpUserToMailAccId.get(Number(m.erp_user_id)) || null;
       const fromEmail = (fromAddrs[0] || String(m.from_email || '') || 'unknown@earthfoam.com').slice(0, 255);
       const toEmails = toAddrs.join(', ') || (m.to_emails ? String(m.to_emails).slice(0, 2000) : null);
@@ -381,16 +414,18 @@ async function main() {
 
     if (scanned % 20000 === 0 || rows.length < batchSize) {
       console.log(
-        `Progress: scanned=${scanned}, insertedEmails=${insertedEmails}, insertedAttachments=${insertedAttachments}, skippedDup=${skippedDup}, skippedUnmatched=${skippedUnmatched}`,
+        `Progress: scanned=${scanned}, insertedEmails=${insertedEmails}, insertedAttachments=${insertedAttachments}, skippedDup=${skippedDup}, skippedInternal=${skippedInternal}, skippedUnmatched=${skippedUnmatched}`,
       );
     }
   }
 
   console.log('Migration complete!', {
+    sinceDate: sinceDate || 'ALL',
     scanned,
     insertedEmails,
     insertedAttachments,
     skippedDup,
+    skippedInternal,
     skippedUnmatched,
   });
 
