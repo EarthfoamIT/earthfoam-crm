@@ -1411,6 +1411,15 @@ export const CompaniesPage: React.FC = () => {
                   <CompanyAiResearch
                     companyId={detail.company.id}
                     companyName={detail.company.name}
+                    companyWebsite={detail.company.website}
+                    companyCountry={detail.company.country}
+                    primaryEmail={detail.contacts?.find((c: any) => c.email)?.email || null}
+                    primaryWhatsapp={
+                      detail.contacts?.find((c: any) => c.whatsapp_number)?.whatsapp_number ||
+                      detail.contacts?.find((c: any) => c.phone)?.phone ||
+                      null
+                    }
+                    canEditContacts={canAccess(user, 'people', 'EDIT')}
                   />
 
                   {/* Contacts CRUD */}

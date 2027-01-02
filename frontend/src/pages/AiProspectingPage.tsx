@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowUpRight,
@@ -15,17 +15,19 @@ import {
   Globe,
   Mail,
   Megaphone,
+  MessageCircle,
   Newspaper,
   Plus,
   RefreshCw,
   Search,
   Sparkles,
   Users,
+  X,
 } from 'lucide-react';
 import api from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { canAccess } from '@/lib/permissions';
-import { Button, Card, Skeleton, SlideOverDrawer, StatusChip } from '@/components/ui';
+import { Button, Card, SearchSelect, Skeleton, SlideOverDrawer, StatusChip } from '@/components/ui';
 
 function safeHttpUrl(raw?: string | null): string | null {
   const s = String(raw || '').trim();
@@ -56,6 +58,24 @@ interface AiProspect {
   existing_customer_type?: string | null;
 }
 
+interface QualifyingAnswer {
+  question: string;
+  status: 'YES' | 'NO' | 'UNKNOWN';
+  answer: string;
+  evidence_url?: string | null;
+}
+
+interface DiscoveredContact {
+  full_name: string;
+  title: string | null;
+  role_tag: string;
+  email: string | null;
+  phone: string | null;
+  linkedin: string | null;
+  source_url: string | null;
+  confidence: string;
+}
+
 interface DeepDiveResult {
   name: string;
   model?: string;
@@ -64,20 +84,30 @@ interface DeepDiveResult {
     company_overview: string;
     vision_mission: string;
     recent_news: Array<{ headline: string; date: string; summary: string }>;
+    qualifying_answers?: QualifyingAnswer[];
     marketing_hooks: string[];
     target_audience: string;
     products_and_certifications: string[];
     decision_maker_roles: string[];
     earthfoam_pitch_strategy: string;
+    suggested_subject?: string;
     cold_outreach_draft: string;
+    whatsapp_outreach_draft?: string;
   };
 }
 
-const PRESET_QUERIES = [
+const EXPORT_PRESET_QUERIES = [
   'Organic & natural latex mattress brands in USA',
   'Eco-friendly mattress & bedding manufacturers in Germany',
   'Natural latex pillow & topper brands in Australia',
   'Luxury & hotel mattress manufacturers in UK',
+];
+
+const RETAIL_PRESET_QUERIES = [
+  'Boutique eco hotels & luxury villas in Sri Lanka (Southern & Central Province)',
+  'Luxury furniture & home lifestyle stores in Colombo Sri Lanka',
+  'Bedding & mattress retailers in Sri Lanka',
+  'Hospitality procurement & resort chains in Sri Lanka',
 ];
 
 function tierTone(tier?: string): 'success' | 'warning' | 'danger' | 'neutral' {
@@ -109,10 +139,12 @@ function existingBadge(customerType?: string | null): {
 export const AiProspectingPage: React.FC = () => {
   const { user, division } = useAuth();
   const canEditCompanies = canAccess(user, 'companies', 'EDIT');
+  const canEditContacts = canAccess(user, 'people', 'EDIT');
   const qc = useQueryClient();
   const navigate = useNavigate();
 
   const [prompt, setPrompt] = useState('');
+  const [lookalikeIds, setLookalikeIds] = useState<number[]>([]);
   const [country, setCountry] = useState('');
   const [count, setCount] = useState<number>(8);
   const [excludeExisting, setExcludeExisting] = useState(true);
@@ -126,6 +158,30 @@ export const AiProspectingPage: React.FC = () => {
   const [searchSummary, setSearchSummary] = useState<string | null>(null);
   const [prospects, setProspects] = useState<AiProspect[]>([]);
   const [sources, setSources] = useState<Array<{ title: string; url: string }>>([]);
+
+  const { data: companyOptionsRaw = [] } = useQuery({
+    queryKey: ['companies-options-lookalike', division],
+    queryFn: async () =>
+      (await api.get(`/companies/options${division ? `?division=${division}` : ''}`)).data,
+  });
+
+  const lookalikeOptions = useMemo(() => {
+    const rank = (t?: string) => (t === 'CURRENT' ? 0 : t === 'SAMPLE' ? 1 : 2);
+    return [...(companyOptionsRaw as any[])]
+      .filter((c) => !lookalikeIds.includes(Number(c.id)))
+      .sort((a, b) => rank(a.customer_type) - rank(b.customer_type))
+      .map((c) => ({
+        value: String(c.id),
+        label: `${c.name}${c.country ? ` (${c.country})` : ''}${c.customer_type === 'CURRENT' ? ' · Current' : c.customer_type === 'SAMPLE' ? ' · Sample' : ''}`,
+      }));
+  }, [companyOptionsRaw, lookalikeIds]);
+
+  const selectedLookalikes = useMemo(() => {
+    const map = new Map((companyOptionsRaw as any[]).map((c) => [Number(c.id), c]));
+    return lookalikeIds.map((id) => map.get(id)).filter(Boolean);
+  }, [companyOptionsRaw, lookalikeIds]);
+
+  const presetQueries = division === 7 ? RETAIL_PRESET_QUERIES : EXPORT_PRESET_QUERIES;
 
   // Post-search client filters & sorting
   const [resultFilterText, setResultFilterText] = useState('');
@@ -147,10 +203,16 @@ export const AiProspectingPage: React.FC = () => {
   const [deepDiveLoading, setDeepDiveLoading] = useState(false);
   const [deepDiveError, setDeepDiveError] = useState<string | null>(null);
   const [deepDiveCache, setDeepDiveCache] = useState<Record<string, DeepDiveResult>>({});
+  const [drawerDraftChannel, setDrawerDraftChannel] = useState<'email' | 'whatsapp'>('email');
+  const [findingContacts, setFindingContacts] = useState(false);
+  const [contactsError, setContactsError] = useState<string | null>(null);
+  const [contactsCache, setContactsCache] = useState<Record<string, DiscoveredContact[]>>({});
+  const [savingContactKey, setSavingContactKey] = useState<string | null>(null);
+  const [savedContactKeys, setSavedContactKeys] = useState<Record<string, boolean>>({});
 
   const runSearch = async (overridePrompt?: string, freshBatch = false) => {
     const q = (overridePrompt !== undefined ? overridePrompt : prompt).trim();
-    if (!q) return;
+    if (!q && lookalikeIds.length === 0) return;
     if (overridePrompt !== undefined) setPrompt(overridePrompt);
 
     const currentNames = freshBatch ? prospects.map((p) => p.name).filter(Boolean) : [];
@@ -169,7 +231,9 @@ export const AiProspectingPage: React.FC = () => {
 
     try {
       const res = await api.post('/companies/ai-prospects/search', {
-        prompt: q,
+        prompt: q || undefined,
+        lookalikeCompanyIds: lookalikeIds.length > 0 ? lookalikeIds : undefined,
+        division: division || undefined,
         country: country.trim() || undefined,
         count,
         excludeExisting,
@@ -195,7 +259,7 @@ export const AiProspectingPage: React.FC = () => {
 
   const replaceProspect = async (idx: number, p: AiProspect) => {
     const q = prompt.trim();
-    if (!q || replacingIdx[idx] || loading) return;
+    if ((!q && lookalikeIds.length === 0) || replacingIdx[idx] || loading) return;
 
     setReplacingIdx((prev) => ({ ...prev, [idx]: true }));
     setError(null);
@@ -213,7 +277,9 @@ export const AiProspectingPage: React.FC = () => {
       );
 
       const res = await api.post('/companies/ai-prospects/search', {
-        prompt: q,
+        prompt: q || undefined,
+        lookalikeCompanyIds: lookalikeIds.length > 0 ? lookalikeIds : undefined,
+        division: division || undefined,
         country: country.trim() || undefined,
         count: 1,
         excludeExisting,
@@ -448,6 +514,61 @@ export const AiProspectingPage: React.FC = () => {
     ? `${drawerProspect.prospect.name.toLowerCase()}::${drawerProspect.prospect.website || ''}`
     : '';
   const activeDeepDive = activeDeepDiveKey ? deepDiveCache[activeDeepDiveKey] : undefined;
+  const activeDiscoveredContacts = activeDeepDiveKey ? contactsCache[activeDeepDiveKey] : undefined;
+
+  const handleFindContactsForDrawer = async () => {
+    if (!drawerProspect || !activeDeepDiveKey) return;
+    setFindingContacts(true);
+    setContactsError(null);
+    try {
+      const p = drawerProspect.prospect;
+      const res = await api.post('/companies/ai-prospects/find-contacts', {
+        companyId: p.existing_company_id || undefined,
+        name: p.name,
+        website: p.website || undefined,
+        country: p.country || undefined,
+      });
+      setContactsCache((prev) => ({
+        ...prev,
+        [activeDeepDiveKey]: res.data?.contacts || [],
+      }));
+    } catch (err: any) {
+      setContactsError(
+        err?.response?.data?.message || 'Failed to find public contacts for this company.',
+      );
+    } finally {
+      setFindingContacts(false);
+    }
+  };
+
+  const handleSaveDiscoveredContact = async (
+    companyId: number,
+    c: DiscoveredContact,
+    key: string,
+  ) => {
+    if (!c.email && !c.phone) return;
+    setSavingContactKey(key);
+    setContactsError(null);
+    try {
+      await api.post('/contacts', {
+        company_id: companyId,
+        full_name: c.full_name,
+        title: c.title || undefined,
+        role_tag: c.role_tag || 'OTHER',
+        email: c.email || undefined,
+        phone: c.phone || undefined,
+        linkedin: c.linkedin || undefined,
+        lead_source: 'AI Contact Discovery',
+      });
+      setSavedContactKeys((prev) => ({ ...prev, [key]: true }));
+      qc.invalidateQueries({ queryKey: ['company-detail', companyId] });
+      qc.invalidateQueries({ queryKey: ['contacts'] });
+    } catch (err: any) {
+      setContactsError(err?.response?.data?.message || 'Failed to save contact to CRM.');
+    } finally {
+      setSavingContactKey(null);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -499,7 +620,12 @@ export const AiProspectingPage: React.FC = () => {
                 <option value={8}>8 leads</option>
                 <option value={12}>12 leads</option>
               </select>
-              <Button type="submit" variant="primary" size="md" disabled={loading || !prompt.trim()}>
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                disabled={loading || (!prompt.trim() && lookalikeIds.length === 0)}
+              >
                 {loading ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -515,11 +641,50 @@ export const AiProspectingPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Preset ICP Chips + Exclude Existing Toggle */}
+          {/* Lookalike Customer Selector + Preset ICP Chips */}
           <div className="space-y-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] font-semibold text-muted shrink-0">
+                Lookalike from Customer (optional, up to 3):
+              </span>
+              <SearchSelect
+                size="sm"
+                value=""
+                onChange={(val) => {
+                  const id = Number(val);
+                  if (id && lookalikeIds.length < 3 && !lookalikeIds.includes(id)) {
+                    setLookalikeIds((prev) => [...prev, id]);
+                  }
+                }}
+                options={lookalikeOptions}
+                placeholder={
+                  lookalikeIds.length >= 3
+                    ? 'Max 3 reference customers selected'
+                    : 'Pick a current/sample customer...'
+                }
+                className="w-64"
+              />
+              {selectedLookalikes.map((c: any) => (
+                <span
+                  key={c.id}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-brand-bg text-brand-text text-[11px] font-semibold"
+                >
+                  <span>{c.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setLookalikeIds((prev) => prev.filter((x) => x !== Number(c.id)))}
+                    className="hover:opacity-75"
+                    title="Remove reference customer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-[11px] font-semibold text-muted">Try:</span>
-              {PRESET_QUERIES.map((preset) => (
+              {presetQueries.map((preset) => (
                 <button
                   key={preset}
                   type="button"
@@ -616,7 +781,7 @@ export const AiProspectingPage: React.FC = () => {
                   variant="outlined"
                   size="sm"
                   onClick={() => runSearch(undefined, true)}
-                  disabled={loading || !prompt.trim()}
+                  disabled={loading || (!prompt.trim() && lookalikeIds.length === 0)}
                   title="Skip all currently shown and previously seen leads and generate a fresh batch"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -974,6 +1139,15 @@ export const AiProspectingPage: React.FC = () => {
               <Button
                 variant="outlined"
                 size="sm"
+                onClick={handleFindContactsForDrawer}
+                disabled={findingContacts}
+              >
+                <Users className="w-3.5 h-3.5" />
+                {findingContacts ? 'Finding Contacts...' : 'Find Key Contacts'}
+              </Button>
+              <Button
+                variant="outlined"
+                size="sm"
                 onClick={() => openDeepDive(drawerProspect.idx, drawerProspect.prospect, true)}
                 disabled={deepDiveLoading}
               >
@@ -1047,6 +1221,118 @@ export const AiProspectingPage: React.FC = () => {
               </div>
             ) : null}
 
+            {contactsError ? (
+              <div className="p-2.5 rounded-lg bg-[#FDE8E7] text-[#B42318] text-xs font-semibold">
+                {contactsError}
+              </div>
+            ) : null}
+
+            {activeDiscoveredContacts !== undefined ? (
+              <div className="p-3 rounded-xl bg-white border border-border-subtle space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-ink flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-brand-text" />
+                    Public Key Contacts ({activeDiscoveredContacts.length})
+                  </span>
+                  {!drawerProspect.prospect.existing_company_id ? (
+                    <span className="text-[10px] text-muted">
+                      Click “Add to CRM” above to save contacts to this account
+                    </span>
+                  ) : null}
+                </div>
+                {activeDiscoveredContacts.length === 0 ? (
+                  <p className="text-[11px] text-muted">
+                    No publicly listed decision-makers or procurement emails were found.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {activeDiscoveredContacts.map((c, idx) => {
+                      const li = safeHttpUrl(c.linkedin);
+                      const src = safeHttpUrl(c.source_url);
+                      const compId = drawerProspect.prospect.existing_company_id;
+                      const cKey = `${activeDeepDiveKey}::${idx}`;
+                      const canSave = Boolean(compId && canEditContacts && (c.email || c.phone));
+                      return (
+                        <div
+                          key={idx}
+                          className="p-2 rounded-lg bg-surface-subtle border border-border-subtle flex items-start justify-between gap-2 flex-wrap text-[11px]"
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="font-bold text-ink flex items-center gap-1.5 flex-wrap">
+                              <span>{c.full_name}</span>
+                              {c.title ? (
+                                <span className="font-normal text-muted">· {c.title}</span>
+                              ) : null}
+                              <StatusChip
+                                label={c.confidence}
+                                tone={
+                                  c.confidence === 'HIGH'
+                                    ? 'success'
+                                    : c.confidence === 'LOW'
+                                      ? 'neutral'
+                                      : 'info'
+                                }
+                              />
+                            </div>
+                            <div className="text-body flex items-center gap-2.5 flex-wrap">
+                              {c.email ? <span>{c.email}</span> : null}
+                              {c.phone ? <span>{c.phone}</span> : null}
+                              {!c.email && !c.phone ? (
+                                <span className="text-muted">No public email/phone listed</span>
+                              ) : null}
+                              {li ? (
+                                <a
+                                  href={li}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-0.5 font-semibold text-brand-text hover:underline"
+                                >
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                  LinkedIn
+                                </a>
+                              ) : null}
+                              {src ? (
+                                <a
+                                  href={src}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-0.5 text-muted hover:underline"
+                                >
+                                  Source
+                                </a>
+                              ) : null}
+                            </div>
+                          </div>
+                          {canSave && compId ? (
+                            <Button
+                              variant={savedContactKeys[cKey] ? 'outlined' : 'tonal'}
+                              size="sm"
+                              disabled={Boolean(savingContactKey === cKey || savedContactKeys[cKey])}
+                              onClick={() => handleSaveDiscoveredContact(compId, c, cKey)}
+                            >
+                              {savedContactKeys[cKey] ? (
+                                <>
+                                  <Check className="w-3 h-3" />
+                                  Saved
+                                </>
+                              ) : savingContactKey === cKey ? (
+                                'Saving...'
+                              ) : (
+                                <>
+                                  <Plus className="w-3 h-3" />
+                                  Save to CRM
+                                </>
+                              )}
+                            </Button>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
             {deepDiveLoading ? (
               <div className="space-y-3">
                 <Skeleton className="h-20 w-full rounded-xl" />
@@ -1071,6 +1357,48 @@ export const AiProspectingPage: React.FC = () => {
                     </p>
                   ) : null}
                 </div>
+
+                {/* Earthfoam Qualifying Checklist */}
+                {activeDeepDive.deep_dive.qualifying_answers &&
+                activeDeepDive.deep_dive.qualifying_answers.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {activeDeepDive.deep_dive.qualifying_answers.map((qa, i) => {
+                      const ev = safeHttpUrl(qa.evidence_url);
+                      return (
+                        <div
+                          key={i}
+                          className="p-2.5 rounded-xl bg-white border border-border-subtle space-y-1 text-[11px]"
+                        >
+                          <div className="flex items-start justify-between gap-1.5">
+                            <span className="font-bold text-ink leading-snug">{qa.question}</span>
+                            <StatusChip
+                              label={qa.status === 'UNKNOWN' ? 'Not found' : qa.status}
+                              tone={
+                                qa.status === 'YES'
+                                  ? 'success'
+                                  : qa.status === 'NO'
+                                    ? 'neutral'
+                                    : 'warning'
+                              }
+                            />
+                          </div>
+                          <p className="text-body leading-snug">{qa.answer}</p>
+                          {ev ? (
+                            <a
+                              href={ev}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-brand-text hover:underline"
+                            >
+                              <ExternalLink className="w-2.5 h-2.5" />
+                              Verify source
+                            </a>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
 
                 {/* Vision & Mission */}
                 <div className="p-3 rounded-xl bg-white border border-border-subtle space-y-1">
@@ -1181,39 +1509,137 @@ export const AiProspectingPage: React.FC = () => {
                   </div>
                 ) : null}
 
-                {/* Tailored Outreach Draft */}
-                {activeDeepDive.deep_dive.cold_outreach_draft ? (
+                {/* Tailored Outreach Draft (Email + WhatsApp) */}
+                {(activeDeepDive.deep_dive.cold_outreach_draft ||
+                  activeDeepDive.deep_dive.whatsapp_outreach_draft) ? (
                   <div className="p-3 rounded-xl bg-surface-subtle border border-border-subtle space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-extrabold text-ink">
-                        Tailored Outreach Email
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleCopyText(
-                            'drawer-draft',
-                            activeDeepDive.deep_dive.cold_outreach_draft,
-                          )
-                        }
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-border text-[11px] font-semibold text-ink hover:bg-surface-muted"
-                      >
-                        {copiedKey === 'drawer-draft' ? (
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="inline-flex items-center rounded-lg border border-border bg-white p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setDrawerDraftChannel('email')}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold ${
+                            drawerDraftChannel === 'email'
+                              ? 'bg-brand-bg text-brand-text'
+                              : 'text-muted'
+                          }`}
+                        >
+                          <Mail className="w-3 h-3" />
+                          Email Draft
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDrawerDraftChannel('whatsapp')}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold ${
+                            drawerDraftChannel === 'whatsapp'
+                              ? 'bg-[#DCFCE7] text-[#067647]'
+                              : 'text-muted'
+                          }`}
+                        >
+                          <MessageCircle className="w-3 h-3" />
+                          WhatsApp Draft
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {drawerDraftChannel === 'email' &&
+                        activeDeepDive.deep_dive.cold_outreach_draft ? (
                           <>
-                            <Check className="w-3 h-3 text-[#067647]" />
-                            Copied
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyText(
+                                  'drawer-draft',
+                                  `${activeDeepDive.deep_dive.suggested_subject ? `Subject: ${activeDeepDive.deep_dive.suggested_subject}\n\n` : ''}${activeDeepDive.deep_dive.cold_outreach_draft}`,
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-border text-[11px] font-semibold text-ink hover:bg-surface-muted"
+                            >
+                              {copiedKey === 'drawer-draft' ? (
+                                <>
+                                  <Check className="w-3 h-3 text-[#067647]" />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  Copy Email
+                                </>
+                              )}
+                            </button>
+                            <a
+                              href={`mailto:${encodeURIComponent(
+                                drawerProspect.prospect.public_email || '',
+                              )}?subject=${encodeURIComponent(
+                                activeDeepDive.deep_dive.suggested_subject ||
+                                  `Earthfoam Natural Latex — ${drawerProspect.prospect.name}`,
+                              )}&body=${encodeURIComponent(
+                                activeDeepDive.deep_dive.cold_outreach_draft,
+                              )}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-brand-bg text-brand-text text-[11px] font-semibold hover:opacity-90"
+                            >
+                              <Mail className="w-3 h-3" />
+                              Open Email
+                            </a>
                           </>
-                        ) : (
+                        ) : drawerDraftChannel === 'whatsapp' &&
+                          activeDeepDive.deep_dive.whatsapp_outreach_draft ? (
                           <>
-                            <Copy className="w-3 h-3" />
-                            Copy Email
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyText(
+                                  'drawer-wa',
+                                  activeDeepDive.deep_dive.whatsapp_outreach_draft!,
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-border text-[11px] font-semibold text-ink hover:bg-surface-muted"
+                            >
+                              {copiedKey === 'drawer-wa' ? (
+                                <>
+                                  <Check className="w-3 h-3 text-[#067647]" />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  Copy WhatsApp
+                                </>
+                              )}
+                            </button>
+                            <a
+                              href={`https://wa.me/?text=${encodeURIComponent(
+                                activeDeepDive.deep_dive.whatsapp_outreach_draft,
+                              )}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#DCFCE7] text-[#067647] text-[11px] font-semibold hover:opacity-90"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              Open WhatsApp
+                            </a>
                           </>
-                        )}
-                      </button>
+                        ) : null}
+                      </div>
                     </div>
-                    <pre className="whitespace-pre-wrap font-sans text-xs text-body bg-white rounded-lg p-2.5 border border-border-subtle leading-relaxed">
-                      {activeDeepDive.deep_dive.cold_outreach_draft}
-                    </pre>
+
+                    {drawerDraftChannel === 'email' ? (
+                      <>
+                        {activeDeepDive.deep_dive.suggested_subject ? (
+                          <div className="text-[11px] font-bold text-ink">
+                            Subject: {activeDeepDive.deep_dive.suggested_subject}
+                          </div>
+                        ) : null}
+                        <pre className="whitespace-pre-wrap font-sans text-xs text-body bg-white rounded-lg p-2.5 border border-border-subtle leading-relaxed">
+                          {activeDeepDive.deep_dive.cold_outreach_draft}
+                        </pre>
+                      </>
+                    ) : (
+                      <pre className="whitespace-pre-wrap font-sans text-xs text-body bg-white rounded-lg p-2.5 border border-border-subtle leading-relaxed">
+                        {activeDeepDive.deep_dive.whatsapp_outreach_draft ||
+                          'No WhatsApp draft generated.'}
+                      </pre>
+                    )}
                   </div>
                 ) : null}
 

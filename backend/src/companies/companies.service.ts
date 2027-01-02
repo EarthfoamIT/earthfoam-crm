@@ -2223,7 +2223,7 @@ export class CompaniesService {
     }
     const vis = buildCompanyVisibilityWhere(user, 'c', null);
     const compRows = await this.db.query<any[]>(
-      `SELECT c.id, c.name, c.country, c.city, c.website, c.email_domains, c.customer_type, c.notes
+      `SELECT c.id, c.erp_company_id, c.name, c.country, c.city, c.website, c.email_domains, c.customer_type, c.customer_category, c.brand_name, c.notes
        FROM crm_companies c
        WHERE c.id = ? AND ${vis.sql}
        LIMIT 1`,
@@ -2243,29 +2243,44 @@ export class CompaniesService {
       }
     }
 
+    const isRetail = Number(company.erp_company_id) === 7;
     const prompt = [
-      `You are a B2B export sales intelligence researcher for Earthfoam (Sri Lankan manufacturer of GOLS-certified organic & natural latex foam cores, sheets, mattress toppers, and pillows sold to mattress/bedding brands, OEMs, and retailers worldwide).`,
+      isRetail
+        ? `You are a B2B & hospitality sales intelligence researcher for Earthfoam Sri Lanka (manufacturer of natural & GOLS-certified organic latex mattresses, toppers, pillows, and cushions for hotels, villas, furniture stores, and retail buyers in Sri Lanka).`
+        : `You are a B2B export sales intelligence researcher for Earthfoam (Sri Lankan manufacturer of GOLS-certified organic & natural latex foam cores, sheets, mattress toppers, and pillows sold to mattress/bedding brands, OEMs, and retailers worldwide).`,
       `Use Google Search to research this company:`,
       `- Name: "${company.name}"`,
       company.country ? `- Country: ${company.country}` : '',
       company.city ? `- City: ${company.city}` : '',
       company.website ? `- Website: ${company.website}` : '',
       company.email_domains ? `- Email domain(s): ${company.email_domains}` : '',
+      company.customer_category ? `- Category: ${company.customer_category}` : '',
+      company.brand_name ? `- Brand: ${company.brand_name}` : '',
       company.customer_type ? `- CRM Stage: ${company.customer_type}` : '',
       company.notes ? `- CRM Notes: ${String(company.notes).slice(0, 300)}` : '',
       ``,
-      `Return ONLY valid JSON (no markdown fences, no commentary) matching this exact schema:`,
+      `Rules:`,
+      `- Never guess or invent facts. For qualifying_answers, if you cannot verify a fact on a real page, set status to "UNKNOWN" and answer to "Not found", with evidence_url null.`,
+      `- Return ONLY valid JSON (no markdown fences, no commentary) matching this exact schema:`,
       `{`,
       `  "icp_score": 0 to 100 integer representing how well they fit Earthfoam as a B2B buyer of latex foam/toppers/pillows/cores,`,
       `  "icp_tier": "HIGH" | "MEDIUM" | "LOW",`,
       `  "icp_reason": "1 concise sentence explaining why they fit (or don't fit) Earthfoam.",`,
       `  "company_summary": "2 concise sentences summarizing who they are and their market.",`,
-      `  "business_model": "e.g. DTC Mattress Brand / Mattress Manufacturer / Bedding Retailer / Foam Distributor / Hospitality Supplier",`,
+      `  "business_model": "e.g. DTC Mattress Brand / Mattress Manufacturer / Bedding Retailer / Hotel or Villa Group / Furniture Store",`,
       `  "products_sold": ["3 to 6 concise product categories they sell"],`,
       `  "latex_organic_signals": "1 concise sentence on whether they already sell natural latex, organic, or GOLS/GOTS bedding.",`,
+      `  "qualifying_answers": [`,
+      `    { "question": "Sells natural/organic latex bedding?", "status": "YES" | "NO" | "UNKNOWN", "answer": "Short verified answer or Not found", "evidence_url": "https://... or null" },`,
+      `    { "question": "Mentions GOLS, GOTS, OEKO-TEX, or Eco-Institut?", "status": "YES" | "NO" | "UNKNOWN", "answer": "List verified certifications or Not found", "evidence_url": "https://... or null" },`,
+      `    { "question": "Business model (OEM / DTC Brand / Retailer / Hospitality)", "status": "YES" | "NO" | "UNKNOWN", "answer": "Short verified answer or Not found", "evidence_url": "https://... or null" },`,
+      `    { "question": "Price tier & product breadth", "status": "YES" | "NO" | "UNKNOWN", "answer": "e.g. Mid-to-luxury; mattresses, toppers, pillows or Not found", "evidence_url": "https://... or null" }`,
+      `  ],`,
       `  "recommended_earthfoam_products": ["2 to 4 Earthfoam products to pitch: e.g. GOLS Organic Latex Cores, Natural Latex Toppers, Latex Sheets, Contour/Shredded Pillows"],`,
       `  "pitch_angle": "1-2 concise sentences on the best B2B pitch angle for Earthfoam.",`,
-      `  "suggested_outreach_draft": "Short 4-5 sentence professional B2B outreach email body (no subject line) tailored to their products."`,
+      `  "suggested_subject": "Concise 5-8 word B2B email subject line tailored to them.",`,
+      `  "suggested_outreach_draft": "Short 4-5 sentence professional B2B outreach email body (no subject line) tailored to their products/certifications.",`,
+      `  "suggested_whatsapp_draft": "Short 2-3 sentence friendly WhatsApp intro message referencing their business and how Earthfoam can supply natural latex mattresses/toppers/pillows."`,
       `}`,
     ]
       .filter(Boolean)
@@ -2292,6 +2307,18 @@ export class CompaniesService {
             ? 'MEDIUM'
             : 'LOW';
 
+    const qualifyingAnswers = Array.isArray(parsed?.qualifying_answers)
+      ? parsed.qualifying_answers.slice(0, 6).map((q: any) => {
+          const st = String(q?.status || 'UNKNOWN').toUpperCase();
+          return {
+            question: String(q?.question || '').slice(0, 200),
+            status: st === 'YES' || st === 'NO' ? st : 'UNKNOWN',
+            answer: String(q?.answer || 'Not found').slice(0, 300),
+            evidence_url: sanitizeHttpUrl(q?.evidence_url),
+          };
+        })
+      : [];
+
     const research = {
       icp_score: score,
       icp_tier: icpTier,
@@ -2300,11 +2327,14 @@ export class CompaniesService {
       business_model: String(parsed?.business_model || 'B2B Prospect'),
       products_sold: Array.isArray(parsed?.products_sold) ? parsed.products_sold.slice(0, 8) : [],
       latex_organic_signals: String(parsed?.latex_organic_signals || ''),
+      qualifying_answers: qualifyingAnswers,
       recommended_earthfoam_products: Array.isArray(parsed?.recommended_earthfoam_products)
         ? parsed.recommended_earthfoam_products.slice(0, 6)
         : [],
       pitch_angle: String(parsed?.pitch_angle || ''),
+      suggested_subject: String(parsed?.suggested_subject || ''),
       suggested_outreach_draft: String(parsed?.suggested_outreach_draft || ''),
+      suggested_whatsapp_draft: String(parsed?.suggested_whatsapp_draft || ''),
       sources,
     };
 
@@ -2392,26 +2422,59 @@ export class CompaniesService {
   async searchAiProspects(
     user: CrmAuthUser,
     body: {
-      prompt: string;
+      prompt?: string;
       country?: string;
       count?: number;
       excludeExisting?: boolean;
       skipSeen?: boolean;
       excludeNames?: string[];
+      lookalikeCompanyIds?: number[];
+      division?: number;
     },
   ) {
     await this.ensureAiProspectHistoryTable();
     const queryText = String(body?.prompt || '').trim();
-    if (!queryText) {
-      throw new BadRequestException('Please enter a prospecting prompt.');
+    const lookalikeIds = Array.isArray(body?.lookalikeCompanyIds)
+      ? Array.from(
+          new Set(
+            body.lookalikeCompanyIds
+              .map((id) => Number(id))
+              .filter((id) => Number.isFinite(id) && id > 0),
+          ),
+        ).slice(0, 3)
+      : [];
+
+    if (!queryText && lookalikeIds.length === 0) {
+      throw new BadRequestException(
+        'Please enter a prospecting prompt or select at least 1 reference customer.',
+      );
     }
-    const orgId = user.erp_company_id || 3;
+    const orgId =
+      Number(body?.division) === 7 || Number(body?.division) === 3
+        ? Number(body.division)
+        : user.erp_company_id || 3;
     const countryFilter = String(body?.country || '').trim();
     const count = Math.max(1, Math.min(12, Math.floor(Number(body?.count) || 8)));
     const excludeExisting = body?.excludeExisting !== false;
     const skipSeen = body?.skipSeen !== false;
 
     const compVis = buildCompanyVisibilityWhere(user, 'c', orgId);
+
+    let lookalikeRows: any[] = [];
+    if (lookalikeIds.length > 0) {
+      const ph = lookalikeIds.map(() => '?').join(', ');
+      lookalikeRows = await this.db.query<any[]>(
+        `SELECT c.id, c.name, c.country, c.city, c.customer_type, c.customer_category, c.brand_name, c.website, c.notes
+         FROM crm_companies c
+         WHERE c.id IN (${ph}) AND ${compVis.sql}`,
+        [...lookalikeIds, ...compVis.params],
+      );
+      if (!lookalikeRows || lookalikeRows.length === 0) {
+        throw new BadRequestException(
+          'Selected reference customers were not found or you do not have access.',
+        );
+      }
+    }
 
     const [existingRows, seenRows] = await Promise.all([
       this.db.query<any[]>(
@@ -2484,11 +2547,36 @@ export class CompaniesService {
     if (excludeExisting) {
       for (const n of existingExcludeNames) pushExclude(n, false);
     }
+    for (const lr of lookalikeRows) {
+      if (lr?.name) pushExclude(lr.name, true);
+    }
+
+    const lookalikeContext =
+      lookalikeRows.length > 0
+        ? [
+            `REFERENCE LOOKALIKE CUSTOMERS (find companies with a similar business model, product tier, and buyer profile to these Earthfoam customers):`,
+            ...lookalikeRows.map((lr) =>
+              [
+                `- ${lr.name}`,
+                lr.country ? `(${[lr.city, lr.country].filter(Boolean).join(', ')})` : '',
+                lr.customer_category ? `Category: ${lr.customer_category}` : '',
+                lr.brand_name ? `Brand: ${lr.brand_name}` : '',
+                lr.website ? `Web: ${lr.website}` : '',
+                lr.notes ? `Notes: ${String(lr.notes).slice(0, 140)}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            ),
+          ].join('\n')
+        : '';
 
     const prompt = [
-      `You are a B2B export lead generation assistant for Earthfoam (Sri Lankan manufacturer of GOLS-certified organic & natural latex foam cores, sheets, mattress toppers, and pillows).`,
+      orgId === 7
+        ? `You are a B2B & hospitality lead generation assistant for Earthfoam Sri Lanka (manufacturer of natural & organic latex mattresses, toppers, pillows, and cushions for Sri Lankan hotels, villas, furniture stores, and retailers).`
+        : `You are a B2B export lead generation assistant for Earthfoam (Sri Lankan manufacturer of GOLS-certified organic & natural latex foam cores, sheets, mattress toppers, and pillows).`,
       `Use Google Search to find ${count} real, currently active B2B companies matching this request:`,
-      `Query: "${queryText}"`,
+      queryText ? `Query: "${queryText}"` : `Query: "Find lookalike prospects similar to our reference customers below."`,
+      lookalikeContext,
       countryFilter ? `Target Country/Region: "${countryFilter}"` : '',
       combinedExcludes.length > 0
         ? `IMPORTANT: DO NOT include any of these companies (already in CRM or previously shown/dismissed — find completely fresh alternatives instead): ${combinedExcludes.slice(0, 120).join(', ')}`
@@ -2496,7 +2584,9 @@ export class CompaniesService {
       ``,
       `Rules:`,
       `- Only include real companies with an official brand/company website (NO blogs, review sites, Wikipedia, Amazon/Walmart marketplaces, or business directories).`,
-      `- Prefer mattress brands, bedding manufacturers, sleep product companies, foam distributors, and organic/eco home retailers.`,
+      orgId === 7
+        ? `- Prefer boutique hotels, resorts, villa groups, furniture stores, interior/bedding retailers, and hospitality procurement groups in Sri Lanka.`
+        : `- Prefer mattress brands, bedding manufacturers, sleep product companies, foam distributors, and organic/eco home retailers.`,
       `- Return ONLY valid JSON (no markdown fences, no commentary) matching this exact schema:`,
       `{`,
       `  "search_summary": "1 short sentence summarizing what was found.",`,
@@ -2524,7 +2614,9 @@ export class CompaniesService {
       .filter(Boolean)
       .join('\n');
 
-    const quotaSlot = await reserveDailyTextAiQuota(this.db, user, 'AI_PROSPECTS', queryText.slice(0, 120));
+    const quotaTarget =
+      queryText || lookalikeRows.map((l) => l.name).join(', ') || 'lookalike';
+    const quotaSlot = await reserveDailyTextAiQuota(this.db, user, 'AI_PROSPECTS', quotaTarget.slice(0, 120));
     let searchRes: { parsed: any; sources: any[]; model: string };
     try {
       searchRes = await this.callGeminiGrounded(prompt);
@@ -2626,6 +2718,7 @@ export class CompaniesService {
       search_summary: String(parsed?.search_summary || `Found ${prospects.length} prospects.`),
       count: prospects.length,
       seen_history_count: Number(histCountRows?.[0]?.cnt || 0),
+      lookalike_names: lookalikeRows.map((l) => String(l.name)),
       model,
       sources,
       prospects,
@@ -2654,19 +2747,29 @@ export class CompaniesService {
       body?.country ? `- Country: ${body.country}` : '',
       body?.summary ? `- Context: ${body.summary}` : '',
       ``,
-      `Return ONLY valid JSON (no markdown fences, no commentary) matching this exact schema:`,
+      `Rules:`,
+      `- Never guess or fabricate facts. For qualifying_answers, if you cannot verify a fact on a real webpage, set status to "UNKNOWN", answer to "Not found", and evidence_url to null.`,
+      `- Return ONLY valid JSON (no markdown fences, no commentary) matching this exact schema:`,
       `{`,
       `  "company_overview": "2-3 concise sentences about who they are, their positioning, and market presence.",`,
       `  "vision_mission": "1-2 sentences summarizing their stated vision, mission, sustainability commitment, or brand ethos (or 'Not publicly stated' if unavailable).",`,
       `  "recent_news": [`,
       `    { "headline": "Short headline", "date": "Year or Month Year", "summary": "1 concise sentence." }`,
       `  ],`,
+      `  "qualifying_answers": [`,
+      `    { "question": "Sells natural/organic latex bedding?", "status": "YES" | "NO" | "UNKNOWN", "answer": "Short verified answer or Not found", "evidence_url": "https://... or null" },`,
+      `    { "question": "Mentions GOLS, GOTS, OEKO-TEX, or Eco-Institut?", "status": "YES" | "NO" | "UNKNOWN", "answer": "List verified certifications or Not found", "evidence_url": "https://... or null" },`,
+      `    { "question": "Business model (OEM / DTC Brand / Retailer / Hospitality)", "status": "YES" | "NO" | "UNKNOWN", "answer": "Short verified answer or Not found", "evidence_url": "https://... or null" },`,
+      `    { "question": "Price tier & product breadth", "status": "YES" | "NO" | "UNKNOWN", "answer": "Short verified answer or Not found", "evidence_url": "https://... or null" }`,
+      `  ],`,
       `  "marketing_hooks": ["3 to 4 actionable talking points / marketing angles our team can use when reaching out."],`,
       `  "target_audience": "1 concise sentence describing who buys from them.",`,
       `  "products_and_certifications": ["Products and certifications like GOLS, GOTS, OEKO-TEX, CertiPUR-US if mentioned."],`,
       `  "decision_maker_roles": ["2 to 4 relevant B2B roles to target, e.g. Head of Procurement, Product Development Manager, Brand Director"],`,
       `  "earthfoam_pitch_strategy": "2 concise sentences on how Earthfoam should position itself to win this account.",`,
-      `  "cold_outreach_draft": "4-5 sentence tailored B2B outreach email body (no subject line) referencing their mission/products."`,
+      `  "suggested_subject": "Concise 5-8 word B2B email subject line tailored to them.",`,
+      `  "cold_outreach_draft": "4-5 sentence tailored B2B outreach email body (no subject line) referencing their mission/products.",`,
+      `  "whatsapp_outreach_draft": "2-3 sentence friendly WhatsApp intro message referencing their products."`,
       `}`,
     ]
       .filter(Boolean)
@@ -2682,6 +2785,18 @@ export class CompaniesService {
     }
     const { parsed, sources, model } = diveRes;
 
+    const qualifyingAnswers = Array.isArray(parsed?.qualifying_answers)
+      ? parsed.qualifying_answers.slice(0, 6).map((q: any) => {
+          const st = String(q?.status || 'UNKNOWN').toUpperCase();
+          return {
+            question: String(q?.question || '').slice(0, 200),
+            status: st === 'YES' || st === 'NO' ? st : 'UNKNOWN',
+            answer: String(q?.answer || 'Not found').slice(0, 300),
+            evidence_url: sanitizeHttpUrl(q?.evidence_url),
+          };
+        })
+      : [];
+
     return {
       name,
       model,
@@ -2690,6 +2805,7 @@ export class CompaniesService {
         company_overview: String(parsed?.company_overview || ''),
         vision_mission: String(parsed?.vision_mission || 'Not publicly stated'),
         recent_news: Array.isArray(parsed?.recent_news) ? parsed.recent_news.slice(0, 4) : [],
+        qualifying_answers: qualifyingAnswers,
         marketing_hooks: Array.isArray(parsed?.marketing_hooks)
           ? parsed.marketing_hooks.slice(0, 5)
           : [],
@@ -2701,8 +2817,120 @@ export class CompaniesService {
           ? parsed.decision_maker_roles.slice(0, 5)
           : [],
         earthfoam_pitch_strategy: String(parsed?.earthfoam_pitch_strategy || ''),
+        suggested_subject: String(parsed?.suggested_subject || ''),
         cold_outreach_draft: String(parsed?.cold_outreach_draft || ''),
+        whatsapp_outreach_draft: String(parsed?.whatsapp_outreach_draft || ''),
       },
+    };
+  }
+
+  async findKeyContactsWithAi(
+    user: CrmAuthUser,
+    body: {
+      companyId?: number;
+      name?: string;
+      website?: string;
+      country?: string;
+    },
+  ) {
+    let name = String(body?.name || '').trim();
+    let website = body?.website ? String(body.website).trim() : '';
+    let country = body?.country ? String(body.country).trim() : '';
+
+    if (body?.companyId) {
+      const companyId = Number(body.companyId);
+      const vis = buildCompanyVisibilityWhere(user, 'c', null);
+      const rows = await this.db.query<any[]>(
+        `SELECT c.id, c.name, c.website, c.country
+         FROM crm_companies c
+         WHERE c.id = ? AND ${vis.sql}
+         LIMIT 1`,
+        [companyId, ...vis.params],
+      );
+      const comp = rows?.[0];
+      if (!comp) {
+        throw new NotFoundException('Company not found or access denied.');
+      }
+      if (!name) name = String(comp.name || '').trim();
+      if (!website && comp.website) website = String(comp.website).trim();
+      if (!country && comp.country) country = String(comp.country).trim();
+    }
+
+    if (!name) {
+      throw new BadRequestException('Company name is required to search for key contacts.');
+    }
+
+    const prompt = [
+      `You are a B2B sales research assistant for Earthfoam.`,
+      `Use Google Search to find publicly listed key decision-makers and official procurement/sales contacts at this company:`,
+      `- Company: "${name}"`,
+      website ? `- Website: ${website}` : '',
+      country ? `- Country: ${country}` : '',
+      ``,
+      `Target roles: Founder, CEO, Managing Director, Head of Purchasing/Sourcing, Procurement Manager, Product Development Director, Supply Chain Manager, or Hotel General/Purchasing Manager.`,
+      ``,
+      `STRICT RULES:`,
+      `- ONLY return people and contact details that are publicly verifiable on the company's website, press releases, or public LinkedIn profiles.`,
+      `- NEVER guess, infer, or fabricate personal email addresses (like first.last@domain.com). Set "email" to null unless that exact email address appears publicly on a cited page (or is an official public procurement/sales inbox like purchasing@ or sales@).`,
+      `- Return 2 to 5 contacts max. Return ONLY valid JSON (no markdown fences) matching this schema:`,
+      `{`,
+      `  "contacts": [`,
+      `    {`,
+      `      "full_name": "Person Name (or 'Procurement Team' if only a generic public inbox is found)",`,
+      `      "title": "Job Title",`,
+      `      "role_tag": "PRIMARY" | "PURCHASING" | "MARKETING" | "FINANCE" | "LOGISTICS" | "OTHER",`,
+      `      "email": "verified public email or null",`,
+      `      "phone": "verified public phone or null",`,
+      `      "linkedin": "https://linkedin.com/in/... or null",`,
+      `      "source_url": "https://... page where this person/contact was found",`,
+      `      "confidence": "HIGH" | "MEDIUM" | "LOW"`,
+      `    }`,
+      `  ]`,
+      `}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const quotaSlot = await reserveDailyTextAiQuota(
+      this.db,
+      user,
+      'FIND_KEY_CONTACTS',
+      name.slice(0, 120),
+    );
+    let res: { parsed: any; sources: any[]; model: string };
+    try {
+      res = await this.callGeminiGrounded(prompt);
+    } catch (err) {
+      await quotaSlot.release();
+      throw err;
+    }
+
+    const allowedRoles = new Set(['PRIMARY', 'PURCHASING', 'MARKETING', 'FINANCE', 'LOGISTICS', 'OTHER']);
+    const contacts = (Array.isArray(res.parsed?.contacts) ? res.parsed.contacts : [])
+      .slice(0, 6)
+      .map((c: any) => {
+        const rawEmail = String(c?.email || '').trim().toLowerCase();
+        const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : null;
+        const rawRole = String(c?.role_tag || 'OTHER').trim().toUpperCase();
+        const rawConf = String(c?.confidence || 'MEDIUM').trim().toUpperCase();
+        return {
+          full_name: String(c?.full_name || '').trim().slice(0, 180),
+          title: c?.title ? String(c.title).trim().slice(0, 150) : null,
+          role_tag: allowedRoles.has(rawRole) ? rawRole : 'OTHER',
+          email,
+          phone: c?.phone ? String(c.phone).trim().slice(0, 60) : null,
+          linkedin: sanitizeHttpUrl(c?.linkedin),
+          source_url: sanitizeHttpUrl(c?.source_url),
+          confidence: rawConf === 'HIGH' || rawConf === 'LOW' ? rawConf : 'MEDIUM',
+        };
+      })
+      .filter((c: any) => c.full_name);
+
+    return {
+      name,
+      model: res.model,
+      sources: res.sources,
+      contacts,
     };
   }
 

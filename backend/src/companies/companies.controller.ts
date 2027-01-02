@@ -105,12 +105,14 @@ export class CompaniesController {
     @CurrentUser() user: CrmAuthUser,
     @Body()
     body: {
-      prompt: string;
+      prompt?: string;
       country?: string;
       count?: number;
       excludeExisting?: boolean;
       skipSeen?: boolean;
       excludeNames?: string[];
+      lookalikeCompanyIds?: number[];
+      division?: number;
     },
   ) {
     return this.companies.searchAiProspects(user, body);
@@ -138,6 +140,21 @@ export class CompaniesController {
     @Body() body: { name: string; website?: string; country?: string; summary?: string },
   ) {
     return this.companies.deepDiveAiProspect(user, body);
+  }
+
+  @RequirePermission('companies', 'VIEW')
+  @Post('ai-prospects/find-contacts')
+  findKeyContacts(
+    @CurrentUser() user: CrmAuthUser,
+    @Body()
+    body: {
+      companyId?: number;
+      name?: string;
+      website?: string;
+      country?: string;
+    },
+  ) {
+    return this.companies.findKeyContactsWithAi(user, body);
   }
 
   @RequirePermission('companies', 'VIEW')
