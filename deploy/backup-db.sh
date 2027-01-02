@@ -8,7 +8,7 @@ S3_BUCKET="${CRM_BACKUP_S3_BUCKET:-}"
 
 mkdir -p "${BACKUP_DIR}"
 
-mysqldump --single-transaction --routines --triggers \
+mysqldump --single-transaction --no-tablespaces --routines --triggers \
   -u "${DB_USERNAME:-earthfoam_crm}" -p"${DB_PASSWORD}" \
   "${DB_DATABASE:-earthfoam_crm}" | gzip > "${FILE}"
 
