@@ -35,8 +35,8 @@ async function bootstrap() {
 
   app.setGlobalPrefix('api');
   const port = Number(config.get<string>('PORT', '4200'));
-  await app.listen(port);
-  console.log(`Earthfoam CRM API listening on http://localhost:${port}/api`);
+  await app.listen(port, '127.0.0.1');
+  console.log(`Earthfoam CRM API listening on http://127.0.0.1:${port}/api`);
 }
 
 bootstrap();
