@@ -129,7 +129,13 @@ export const PeoplePage: React.FC = () => {
     queryFn: async () => (await api.get('/users')).data,
   });
 
-  const { data: contacts = [], isLoading } = useQuery({
+  const {
+    data: contacts = [],
+    isLoading,
+    isFetching,
+    isError,
+    refetch,
+  } = useQuery({
     queryKey: ['contacts', division, search],
     queryFn: async () => {
       const p = new URLSearchParams();
@@ -433,7 +439,9 @@ export const PeoplePage: React.FC = () => {
         screenKey="people"
         data={displayedContacts}
         columns={columns}
-        loading={isLoading}
+        loading={isLoading || (isFetching && contacts.length === 0)}
+        error={isError}
+        onRetry={() => refetch()}
         columnFilters={columnFilters}
         onColumnFiltersChange={setColumnFilters}
         onRowClick={(row) => setEditingContact({ ...row })}

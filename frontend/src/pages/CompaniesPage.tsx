@@ -71,7 +71,13 @@ export const CompaniesPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [onlyMine, setOnlyMine] = useState(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>(() => {
     const initial: ColumnFiltersState = [];
     const c = searchParams.get('country');
@@ -189,9 +195,14 @@ export const CompaniesPage: React.FC = () => {
   useEffect(() => {
     const c = searchParams.get('country');
     const r = searchParams.get('region');
-    if (c !== null) setPickValue('country', c);
-    if (r !== null) setPickValue('region', r);
+    setPickValue('country', c || '');
+    setPickValue('region', r || '');
   }, [searchParams]);
+
+  useEffect(() => {
+    setColumnFilters([]);
+    setAccountKindFilter('ALL');
+  }, [division]);
 
   const { data: countries = [] } = useQuery({
     queryKey: ['countries'],
@@ -218,12 +229,18 @@ export const CompaniesPage: React.FC = () => {
   const districtFilter = searchParams.get('district') || '';
   const cityFilter = searchParams.get('city') || '';
 
-  const { data: companies = [], isLoading } = useQuery({
-    queryKey: ['companies', division, search, provinceFilter, districtFilter, cityFilter],
+  const {
+    data: companies = [],
+    isLoading,
+    isFetching,
+    isError,
+    refetch,
+  } = useQuery({
+    queryKey: ['companies', division, debouncedSearch, provinceFilter, districtFilter, cityFilter],
     queryFn: async () => {
       const params = new URLSearchParams();
       if (division) params.set('division', String(division));
-      if (search.trim()) params.set('search', search.trim());
+      if (debouncedSearch) params.set('search', debouncedSearch);
       if (provinceFilter) params.set('province', provinceFilter);
       if (districtFilter) params.set('district', districtFilter);
       if (cityFilter) params.set('city', cityFilter);
@@ -796,7 +813,9 @@ export const CompaniesPage: React.FC = () => {
         screenKey="companies"
         data={displayedCompanies}
         columns={columns}
-        loading={isLoading}
+        loading={isLoading || (isFetching && companies.length === 0)}
+        error={isError}
+        onRetry={() => refetch()}
         columnFilters={columnFilters}
         onColumnFiltersChange={setColumnFilters}
         onRowClick={(row) => {

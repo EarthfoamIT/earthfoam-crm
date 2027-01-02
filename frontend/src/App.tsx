@@ -32,8 +32,12 @@ const queryClient = new QueryClient({
       retry: (failureCount, err: any) => {
         const status = err?.response?.status;
         if (status === 401 || status === 403 || status === 404) return false;
+        if (!status || status === 502 || status === 503 || status === 504) {
+          return failureCount < 3;
+        }
         return failureCount < 1;
       },
+      retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 5000),
     },
   },
 });

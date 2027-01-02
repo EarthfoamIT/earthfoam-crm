@@ -334,6 +334,9 @@ interface DataTableProps<T> {
   columns: ColumnDef<T, any>[];
   onRowClick?: (row: T) => void;
   loading?: boolean;
+  error?: boolean;
+  errorMessage?: string;
+  onRetry?: () => void;
   emptyMessage?: string;
   toolbarExtra?: React.ReactNode;
   columnFilters?: ColumnFiltersState;
@@ -346,6 +349,9 @@ export function DataTable<T>({
   columns,
   onRowClick,
   loading = false,
+  error = false,
+  errorMessage = 'Could not load records. The server may be restarting.',
+  onRetry,
   emptyMessage = 'No records found.',
   toolbarExtra,
   columnFilters: controlledFilters,
@@ -617,7 +623,22 @@ export function DataTable<T>({
                     colSpan={table.getVisibleLeafColumns().length}
                     className="py-10 text-center text-xs text-muted"
                   >
-                    {emptyMessage}
+                    {error ? (
+                      <div className="inline-flex flex-col items-center gap-2">
+                        <span className="font-semibold text-[#B42318]">{errorMessage}</span>
+                        {onRetry ? (
+                          <button
+                            type="button"
+                            onClick={onRetry}
+                            className="px-3 py-1 rounded-full bg-surface-subtle border border-border text-ink font-semibold hover:bg-surface-muted"
+                          >
+                            Retry
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : (
+                      emptyMessage
+                    )}
                   </td>
                 </tr>
               ) : (
