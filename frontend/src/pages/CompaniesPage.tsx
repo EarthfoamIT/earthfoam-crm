@@ -2018,17 +2018,26 @@ export const CompaniesPage: React.FC = () => {
                 placeholder="Select country..."
               />
             </div>
-            {isLocalOnly || Number(form.erp_company_id) === 7 ? (
-              <div>
-                <label className="font-bold text-ink block mb-1">City (Sri Lanka)</label>
+            <div>
+              <label className="font-bold text-ink block mb-1">
+                {isLocalOnly || Number(form.erp_company_id) === 7 ? 'City (Sri Lanka)' : 'City'}
+              </label>
+              {isLocalOnly || Number(form.erp_company_id) === 7 ? (
                 <SearchSelect
                   value={form.city}
                   onChange={(val) => setForm({ ...form, city: val })}
                   options={slCityOptions}
                   placeholder="Search Sri Lanka city..."
                 />
-              </div>
-            ) : null}
+              ) : (
+                <input
+                  value={form.city}
+                  onChange={(e) => setForm({ ...form, city: e.target.value })}
+                  placeholder="e.g. Toronto, New York"
+                  className="w-full h-8 rounded-lg border border-border px-2.5"
+                />
+              )}
+            </div>
             <div>
               <label className="font-bold text-ink block mb-1">Visibility</label>
               <select
